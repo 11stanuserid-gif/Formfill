@@ -180,6 +180,8 @@ function createAdminApp() {
     try {
       const db = require('../src/db');
       if (db.getSetting('required_channels') == null) db.setSetting('required_channels', '[]');
+      // Shuru me user panel BAND, sirf admin panel chalu.
+      if (!config.get('USER_PANEL')) config.set('USER_PANEL', '0');
     } catch (_) {}
     config.set('BOT_TOKEN', botToken);
     config.set('ADMIN_TELEGRAM_ID', adminId);
