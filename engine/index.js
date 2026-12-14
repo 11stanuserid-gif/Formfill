@@ -190,7 +190,14 @@ async function navigateToSiteResultPage(page, verifyResult, log) {
   }
   return { ok: true, route };
 }
-const { chromium } = require('playwright');
+// Lazy Playwright load (2026-12-15, Termux): Playwright throws
+// "Unsupported platform: android" at require time, so only load it when
+// a browser is actually needed. Browser OFF mode never touches it.
+let chromium = null;
+function loadChromium() {
+  if (!chromium) chromium = require('playwright').chromium;
+  return chromium;
+}
 const captcha = require('../src/captcha');
 const antiblock = require('../src/antiblock');
 const directSubmit = require('../src/direct-submit');
@@ -235,6 +242,8 @@ function arkoseBase() {
 // bot bina Chromium ke bhi chal sakta hai — proxy route primary hai,
 // result text me aata hai, screenshot skip. Admin Keys se on/off.
 function chromiumDisabled() {
+  // Android/Termux pe Chromium chal hi nahi sakta — khud OFF.
+  if (process.platform === 'android') return true;
   return require('../src/config').get('CHROMIUM_DISABLED') === '1';
 }
 function arkoseCall(method, reqPath, body) {
@@ -1156,7 +1165,7 @@ async function getSharedBrowser() {
   if (chromiumProxy) {
     launchOpts.proxy = { server: chromiumProxy, bypass: 'localhost,127.0.0.1' };
   }
-  sharedBrowser = await chromium.launch(launchOpts);
+  sharedBrowser = await loadChromium().launch(launchOpts);
   return sharedBrowser;
 }
 

@@ -46,6 +46,7 @@ function menuKeyboard() {
     [cbtn('🖼 Pack Photo', 'adm:packphoto')],
     [cbtn('🔑 Keys', 'adm:keys')],
     [cbtn('📣 Channels', 'adm:channels')],
+    [cbtn(config.get('CHROMIUM_DISABLED') === '1' ? '🚫 Browser: OFF' : '🌐 Browser: ON', 'adm:chromiumtoggle:menu')],
   ]);
 }
 
@@ -321,7 +322,7 @@ function setupAdmin(bot) {
       if (action === 'chromiumtoggle') {
         const now = config.get('CHROMIUM_DISABLED') === '1';
         config.set('CHROMIUM_DISABLED', now ? '' : '1');
-        return showKeys(ctx);
+        return param === 'menu' ? showMenu(ctx) : showKeys(ctx);
       }
       if (action === 'keyset') {
         adminState.set(ctx.from.id, { step: 'keyset', keyName: param });
