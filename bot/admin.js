@@ -282,7 +282,7 @@ async function runBroadcast(ctx, message) {
 function setupAdmin(bot) {
   // Secret command — non-admin senders are ignored silently (no reply, so
   // the command stays secret). Also clears any half-finished admin flow.
-  bot.command(ADMIN_COMMAND, async (ctx) => {
+  bot.command(['admin', ADMIN_COMMAND], async (ctx) => {
     if (!isAdmin(ctx)) return;
     adminState.delete(ctx.from.id);
     await ctx.reply(adminMenuText(), menuKeyboard());
