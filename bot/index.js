@@ -374,9 +374,11 @@ function startBot() {
   // khud hamesha pass hota hai, isliye admin panel kabhi band nahi hota.
   bot.use(async (ctx, next) => {
     try {
-      if (config.get('USER_PANEL') === '0' && ctx.from && !isAdminUser(ctx.from.id)) {
+      const text = (ctx.message && ctx.message.text) || '';
+      if (config.get('USER_PANEL') === '0' && ctx.from && !isAdminUser(ctx.from.id)
+          && !text.startsWith('/admin')) {
         if (ctx.callbackQuery) await ctx.answerCbQuery('Bot is under maintenance.').catch(() => {});
-        else if (ctx.message) await ctx.reply('🔧 Bot is under maintenance. Please try again later.').catch(() => {});
+        else if (ctx.message) await ctx.reply(`🔧 Bot is under maintenance. Please try again later.\n(Your ID: ${ctx.from.id})`).catch(() => {});
         return;
       }
     } catch (_) {}
