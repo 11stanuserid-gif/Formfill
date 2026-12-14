@@ -82,7 +82,21 @@ function buildResultCard(verifyResult, phone, usedFields) {
     ${code ? `<div class="codebox"><div class="lbl">YOUR CODE</div><div class="code">${esc(code)}</div></div>` : ''}
     <div class="foot">${isWin ? 'Claim your reward now!' : 'Try with another number'}</div>
   </div></body></html>`;
-  return { html };
+  return {
+    html,
+    data: {
+      title, isWin, code,
+      rows: [
+        ['User', name],
+        ['Mobile', masked],
+        ['Win Type', winType],
+        ['Reward', rewardText],
+        ['Batch Code', batchCode],
+        ['Pincode', pincode],
+      ],
+      foot: isWin ? 'Claim your reward now!' : 'Try with another number',
+    },
+  };
 }
 
 // Gold Drop REAL result page (decoded from the site bundle 2026-12-10,
@@ -364,8 +378,16 @@ const proxyIpUsage = new Map(); // exit IP -> register count
 const PROXY_MAX_REGISTERS_BEFORE_REST = 3;
 const PROXY_REST_MS = 5 * 60 * 1000;
 // Render an HTML card to a PNG via the shared browser (no site load).
-async function renderCardShot(html, shotDir) {
-  if (chromiumDisabled()) return null;
+async function renderCardShot(html, shotDir, cardData) {
+  if (chromiumDisabled()) {
+    // Bina Chromium ke result image (admin Keys se control, default ON)
+    if (require('../src/config').get('RESULT_IMAGE') === '0' || !cardData) return null;
+    try {
+      const out = path.join(shotDir, `order-${Date.now()}-result.png`);
+      await require('../src/result-card').renderResultCardPng(cardData, out);
+      return fs.existsSync(out) ? out : null;
+    } catch (_) { return null; }
+  }
   const cardPath = path.join(shotDir, `order-${Date.now()}-result.png`);
   let context = null;
   try {
@@ -470,7 +492,7 @@ async function runGoldDropViaProxy(opts) {
   if (!(dec.statusCode === 200 || /success|otp/i.test(dec.message || ''))) {
     // Site decided — no fallback (same reasons as the browser path).
     const card = buildResultCard(dec, phone, { name: fields.name, batchCode: fields.code, pincode: fields.pincode });
-    const failShot = (await renderCardShot(card.html, shotDir)) || shotPath;
+    const failShot = (await renderCardShot(card.html, shotDir, card.data)) || shotPath;
     if (dec.messageId === 'token' || /security check/i.test(dec.message || '')) {
       return { success: false, reason: 'captcha_manual', resultText: 'Captcha needs manual solving (Turnstile token missing — server asked for a security check).', screenshotPath: failShot, fieldsFilled: [], captchaError: 'Turnstile token missing/invalid — server: Please complete the security check to continue.', captchaNotConfigured: false };
     }
@@ -491,7 +513,7 @@ async function runGoldDropViaProxy(opts) {
     }
     if (!otp) {
       const card = buildResultCard({ message: 'No OTP received' }, phone, { name: fields.name, batchCode: fields.code, pincode: fields.pincode });
-      const failShot = (await renderCardShot(card.html, shotDir)) || shotPath;
+      const failShot = (await renderCardShot(card.html, shotDir, card.data)) || shotPath;
       return { success: false, reason: 'otp_missing', resultText: 'No OTP received (not sent within 5 minutes). Please try again.', screenshotPath: failShot, fieldsFilled };
     }
     if (otp === '__RESEND__') {
@@ -535,7 +557,7 @@ async function runGoldDropViaProxy(opts) {
             return d && typeof d.winner_count === 'number' ? d.winner_count : null;
           })
           .catch(() => null),
-        renderCardShot(card.html, shotDir),
+        renderCardShot(card.html, shotDir, card.data),
       ]);
       if (typeof winnerCount === 'number') log(`site winner_count: ${winnerCount}`);
       return { success: true, reason: 'verified', resultText: 'Done! OTP verified — form submitted successfully.', verifyResult: decV, winnerCount, screenshotPath: resultShot || shotPath, usedFields, fieldsFilled };
@@ -547,11 +569,11 @@ async function runGoldDropViaProxy(opts) {
       continue;
     }
     const card = buildResultCard(decV || { message: 'OTP could not be verified' }, phone, { name: fields.name, batchCode: fields.code, pincode: fields.pincode });
-    const failShot = (await renderCardShot(card.html, shotDir)) || shotPath;
+    const failShot = (await renderCardShot(card.html, shotDir, card.data)) || shotPath;
     return { success: false, reason: 'otp_invalid', resultText: (decV && decV.message) || 'OTP could not be verified. Please try again.', screenshotPath: failShot, fieldsFilled };
   }
   const card = buildResultCard({ message: 'OTP was wrong 3 times' }, phone, { name: fields.name, batchCode: fields.code, pincode: fields.pincode });
-  const failShot = (await renderCardShot(card.html, shotDir)) || shotPath;
+  const failShot = (await renderCardShot(card.html, shotDir, card.data)) || shotPath;
   return { success: false, reason: 'otp_invalid', resultText: 'OTP was wrong 3 times. Please try again.', screenshotPath: failShot, fieldsFilled };
 }
 

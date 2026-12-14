@@ -176,13 +176,15 @@ async function showKeys(ctx) {
   const proxy = config.get('ARKOSE_PROXY_KEY');
   const base = config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond';
   const noChromium = config.get('CHROMIUM_DISABLED') === '1';
+  const resultImage = config.get('RESULT_IMAGE') !== '0';
   await show(ctx,
-    `🔑 Keys\n\n🎯 Arkose Captcha Key: ${config.mask(captcha)}\n🌐 Arkose Proxy Key: ${config.mask(proxy)}\n🖥️ Arkose Server: ${base}\n🚫 Chromium: ${noChromium ? 'OFF (proxy-only mode)' : 'ON (browser backup)'}\n\nTap a button, then send the new value. It applies immediately — no restart needed.`,
+    `🔑 Keys\n\n🎯 Arkose Captcha Key: ${config.mask(captcha)}\n🌐 Arkose Proxy Key: ${config.mask(proxy)}\n🖥️ Arkose Server: ${base}\n🚫 Chromium: ${noChromium ? 'OFF (proxy-only mode)' : 'ON (browser backup)'}\n🖼️ Result Image: ${resultImage ? 'ON' : 'OFF'}\n\nTap a button, then send the new value. It applies immediately — no restart needed.`,
     Markup.inlineKeyboard([
       [Markup.button.callback('🎯 Set Captcha Key', 'adm:keyset:ARKOSE_CAPTCHA_KEY')],
       [Markup.button.callback('🌐 Set Proxy Key', 'adm:keyset:ARKOSE_PROXY_KEY')],
       [Markup.button.callback('🖥️ Set Arkose Server URL', 'adm:keyset:ARKOSE_BASE')],
       [Markup.button.callback(noChromium ? '✅ Chromium ON karo' : '🚫 Chromium OFF karo', 'adm:chromiumtoggle')],
+      [Markup.button.callback(resultImage ? '🖼️ Result Image OFF karo' : '🖼️ Result Image ON karo', 'adm:resultimagetoggle')],
       [Markup.button.callback('⬅️ Back', 'adm:menu')],
     ]));
 }
@@ -246,6 +248,11 @@ function setupAdmin(bot) {
       if (action === 'names') return showNames(ctx);
       if (action === 'stats') return showStats(ctx);
       if (action === 'keys') return showKeys(ctx);
+      if (action === 'resultimagetoggle') {
+        const now = config.get('RESULT_IMAGE') !== '0';
+        config.set('RESULT_IMAGE', now ? '0' : '1');
+        return showKeys(ctx);
+      }
       if (action === 'chromiumtoggle') {
         const now = config.get('CHROMIUM_DISABLED') === '1';
         config.set('CHROMIUM_DISABLED', now ? '' : '1');
