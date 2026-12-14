@@ -92,6 +92,7 @@ function getDb() {
   // user's own requests — never for any other user. NULL = use the
   // shared pool / AeonProxy fallback. Set via the "Set Proxy" button.
   if (!userCols.includes('proxy')) db.exec('ALTER TABLE users ADD COLUMN proxy TEXT;');
+  if (!userCols.includes('language')) db.exec("ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'en';");
   // Daily streak (added 2026-12-15): consecutive-day bonus claims.
   if (!userCols.includes('daily_streak')) db.exec('ALTER TABLE users ADD COLUMN daily_streak INTEGER NOT NULL DEFAULT 0;');
   // Win tracking (added 2026-12-10): win = 1 when the site's verify response

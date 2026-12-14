@@ -15,6 +15,8 @@ const { HttpsProxyAgent } = require('https-proxy-agent');
 const { setupAdmin } = require('./admin');
 const db = require('../src/db');
 const config = require('../src/config');
+const { t } = require('../src/i18n');
+const userLang = (id) => { try { const u = db.getUser(id); return (u && u.language) || 'en'; } catch (_) { return 'en'; } };
 const emailMod = require('../src/email');
 const userProxy = require('../src/user-proxy');
 const { runFillJob, getWinnersList } = require('../engine');
@@ -250,8 +252,8 @@ const DAILY_BONUS_POINTS = 1;
 const BOT_USERNAME = 'GoldDrop2026bot';
 // Admin ID from setup wizard / .env (2026-12-15), read dynamically.
 const isAdminUser = (telegramId) => String(telegramId) === config.adminId();
-function referralLink(telegramId) {
-  return `https://t.me/${BOT_USERNAME}?start=ref_${telegramId}`;
+function referralLink(telegramId, username) {
+  return `https://t.me/${username || BOT_USERNAME}?start=ref_${telegramId}`;
 }
 // Main menu buttons (2026-12-10): a REPLY keyboard that stays below the
 // chat, above the typing area — NOT inline buttons under a message (user
@@ -283,8 +285,8 @@ function walletText(u, telegramId) {
   ).get(telegramId).c;
   return `💰 Wallet\n\nBalance: ${points} points\n1 point = 1 form fill (OTP request)\n\nPoints used: ${used}\nPoints earned from referrals: ${(u.referrals_count || 0) * POINTS_PER_REFERRAL}\nReferrals: ${u.referrals_count || 0}`;
 }
-function referText(u, telegramId) {
-  return `🤝 Refer & Earn\n\nYour referral link:\n${referralLink(telegramId)}\n\nShare it — when someone joins through your link and joins all the channels, you get +${POINTS_PER_REFERRAL} points.\n\nYour referrals: ${u.referrals_count || 0}\nPoints earned: ${(u.referrals_count || 0) * POINTS_PER_REFERRAL}`;
+function referText(u, telegramId, username) {
+  return `🤝 Refer & Earn\n\nYour referral link:\n${referralLink(telegramId, username)}\n\nShare it — when someone joins through your link and joins all the channels, you get +${POINTS_PER_REFERRAL} points.\n\nYour referrals: ${u.referrals_count || 0}\nPoints earned: ${(u.referrals_count || 0) * POINTS_PER_REFERRAL}`;
 }
 
 // userId -> { resolve, timer, orderId }
@@ -333,15 +335,7 @@ async function runJobWithQueue(ctx, phone, startFn) {
   }
 }
 
-let botStarted = false;
-function startBot() {
-  if (botStarted) return null;
-  const token = config.get('BOT_TOKEN');
-  if (!token) {
-    console.log('[bot] BOT_TOKEN not configured — waiting for setup wizard.');
-    return null;
-  }
-  botStarted = true;
+function createBot(token) {
   // Telegraf uses node-fetch v2, which ignores proxy env vars — pass an
   // explicit proxy agent so the bot can reach api.telegram.org from this VM.
   const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || '';
@@ -378,7 +372,7 @@ function startBot() {
       if (config.get('USER_PANEL') === '0' && ctx.from && !isAdminUser(ctx.from.id)
           && !text.startsWith('/admin')) {
         if (ctx.callbackQuery) await ctx.answerCbQuery('Bot is under maintenance.').catch(() => {});
-        else if (ctx.message) await ctx.reply(`🔧 Bot is under maintenance. Please try again later.\n(Your ID: ${ctx.from.id})`).catch(() => {});
+        else if (ctx.message) await ctx.reply(`${t(userLang(ctx.from.id), 'maintenance')}\n(Your ID: ${ctx.from.id})`).catch(() => {});
         return;
       }
     } catch (_) {}
@@ -386,21 +380,43 @@ function startBot() {
   });
   setupAdmin(bot);
 
-  // SINGLE-FORM mode: no form list. The bot fills the one active form.
-  // If more than one form is active, the most recently created active one
-  // wins (admin should keep only one active).
+  // Multi-form (2026-12-15): ek active form = seedha bharo. Ek se zyada
+  // active = user ko choose karne do. Admin Forms panel se add/activate.
+  const pendingFormChoice = new Map(); // userId -> phone
   async function startSingleForm(ctx, phone) {
     const forms = db.listForms(true);
     if (!forms.length) {
       await ctx.reply('No form is active right now. Ask the admin to add a form.');
       return;
     }
-    const form = forms[forms.length - 1];
-    if (forms.length > 1) {
-      console.log(`[bot] ${forms.length} active forms — using most recent (id ${form.id}, "${form.name}"); admin should keep only one active.`);
+    if (forms.length === 1) {
+      await startFill(ctx, forms[0], phone);
+      return;
     }
-    await startFill(ctx, form, phone);
+    pendingFormChoice.set(ctx.from.id, phone);
+    const rows = forms.map((f) => [{
+      text: `📝 ${f.name.length > 40 ? f.name.slice(0, 40) + '…' : f.name}`,
+      callback_data: `formpick:${f.id}`,
+      style: 'primary',
+    }]);
+    await ctx.reply('📋 Choose which form to fill:', Markup.inlineKeyboard(rows));
   }
+  bot.action(/^formpick:(\d+)$/, async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const phone = pendingFormChoice.get(ctx.from.id);
+    pendingFormChoice.delete(ctx.from.id);
+    if (!phone) {
+      await ctx.reply('Please send your mobile number again.');
+      return;
+    }
+    const form = db.getForm(Number(ctx.match[1]));
+    if (!form || !form.active) {
+      await ctx.reply('That form is not active anymore. Send your number again.');
+      return;
+    }
+    runJobWithQueue(ctx, phone, (c, p) => startFill(c, form, p))
+      .catch((e) => console.log('[bot] formpick job error:', (e && e.message) || e));
+  });
 
   // Single-form fill job for `form` and the user's `phone`.
   // Order is fixed: fill form -> site sends OTP to the user's number -> bot
@@ -495,7 +511,7 @@ function startBot() {
           ).catch(() => {});
         }
       }
-      const otpText = (detailsText ? detailsText + '\n' + pointsLine() + '\n\n' : '') + '✅ OTP sent! Please send the OTP here (6 digits). You have 5 minutes.';
+      const otpText = (detailsText ? detailsText + '\n' + pointsLine() + '\n\n' : '') + t(userLang(ctx.from.id), 'otpSent');
       // Replace the "Sending OTP..." message with the OTP-sent message
       // (so "Sending OTP..." disappears); fall back to a new message if
       // the edit fails. The 🔁 Resend OTP button rides on this message.
@@ -798,7 +814,7 @@ function startBot() {
     // "already filling" bolke reject ho jata tha (wahi block lagta tha).
     await replyWithEmoji(
       ctx,
-      '👋 Welcome to FormFill Bot!\n\n⚡ ENTER MOBILE NUMBER 📍\n\n➡️ Enter your 10-digit mobile number:',
+      t(userLang(ctx.from.id), 'welcome'),
       mainMenuKeyboard()
     );
   }
@@ -839,7 +855,7 @@ function startBot() {
     } catch (_) { /* message may be gone — welcome still follows */ }
     await replyWithEmoji(
       ctx,
-      '👋 Welcome to FormFill Bot!\n\n⚡ ENTER MOBILE NUMBER 📍\n\n➡️ Enter your 10-digit mobile number:',
+      t(userLang(ctx.from.id), 'welcome'),
       mainMenuKeyboard()
     );
   });
@@ -879,11 +895,26 @@ function startBot() {
   // (The old inline-button actions were removed 2026-12-10 ~01:46 IST.)
 
   // /points: balance + referral link + how many people the user referred.
+  // Language choice (2026-12-15): /language ya Wallet button se.
+  async function showLanguage(ctx) {
+    await ctx.reply(t(userLang(ctx.from.id), 'chooseLang'), Markup.inlineKeyboard([
+      [{ text: '🇬🇧 English', callback_data: 'lang:en', style: 'primary' },
+       { text: '🇮🇳 Hindi', callback_data: 'lang:hi', style: 'success' }],
+    ]));
+  }
+  bot.command('language', async (ctx) => { await showLanguage(ctx); });
+  bot.action('langmenu', async (ctx) => { await ctx.answerCbQuery().catch(() => {}); await showLanguage(ctx); });
+  bot.action(/^lang:(en|hi)$/, async (ctx) => {
+    const lang = ctx.match[1];
+    db.getDb().prepare('UPDATE users SET language = ? WHERE telegram_id = ?').run(lang, ctx.from.id);
+    await ctx.answerCbQuery().catch(() => {});
+    await ctx.reply(t(lang, 'langSet'), mainMenuKeyboard());
+  });
   bot.command('points', async (ctx) => {
     const from = ctx.from || {};
     const u = db.getUser(from.id);
     if (!u) return ctx.reply('Send /start first.');
-    await ctx.reply(`${walletText(u, from.id)}\n\n${referText(u, from.id)}`, mainMenuKeyboard());
+    await ctx.reply(`${walletText(u, from.id)}\n\n${referText(u, from.id, ctx.botInfo && ctx.botInfo.username)}`, mainMenuKeyboard());
   });
 
   // Daily bonus: +1 point per day (Asia/Kolkata date). One claim per day.
@@ -1040,18 +1071,23 @@ function startBot() {
         lines.push('');
         lines.push('Recent orders (tap to view result again):');
         for (const o of rows) lines.push(`#${o.id} — ${o.status}${o.win === 1 ? ' 🏆' : ''}`);
-        const viewKb = Markup.inlineKeyboard(rows.map((o) => [Markup.button.callback(`👁 View #${o.id} result`, `vieworder:${o.id}`)]));
+        const viewKb = Markup.inlineKeyboard([
+          ...rows.map((o) => [Markup.button.callback(`👁 View #${o.id} result`, `vieworder:${o.id}`)]),
+          [{ text: '🌐 Language / Bhasha', callback_data: 'langmenu', style: 'primary' }],
+        ]);
         await ctx.reply(lines.join('\n'), viewKb);
       } else {
         lines.push('');
         lines.push('No orders yet.');
-        await ctx.reply(lines.join('\n'), mainMenuKeyboard());
+        await ctx.reply(lines.join('\n'), Markup.inlineKeyboard([
+          [{ text: '🌐 Language / Bhasha', callback_data: 'langmenu', style: 'primary' }],
+        ]));
       }
       return;
     }
     if (text === '🤝 Refer & Earn' || text === '👥 Refer and Earn') {
       const u = db.getUser(ctx.from.id) || { points: 0, referrals_count: 0 };
-      await ctx.reply(referText(u, ctx.from.id), Markup.inlineKeyboard([
+      await ctx.reply(referText(u, ctx.from.id, ctx.botInfo && ctx.botInfo.username), Markup.inlineKeyboard([
         [{ text: '🥇 Leaderboard', callback_data: 'leaderboard', style: 'primary' }],
       ]));
       return;
@@ -1295,7 +1331,7 @@ function startBot() {
       // earn points (referral) instead.
       if (!isAdminUser(from.id) && db.getPoints(from.id) < POINTS_PER_FORM) {
         await ctx.reply(
-          `You have 0 points. 1 point = 1 form fill.\n\nShare your referral link to earn ${POINTS_PER_REFERRAL} points per referral:\n${referralLink(from.id)}\n\nWhen someone joins through your link and joins all the channels, you get ${POINTS_PER_REFERRAL} points.`
+          `You have 0 points. 1 point = 1 form fill.\n\nShare your referral link to earn ${POINTS_PER_REFERRAL} points per referral:\n${referralLink(from.id, ctx.botInfo && ctx.botInfo.username)}\n\nWhen someone joins through your link and joins all the channels, you get ${POINTS_PER_REFERRAL} points.`
         );
         return;
       }
@@ -1329,7 +1365,7 @@ function startBot() {
       const status = await getJoinStatus(bot, userId);
       if (!status || status.missing.length) return;
       await markGatePassed(userId);
-      const autoWelcome = '✅ All channels joined! 👋 Welcome to FormFill Bot!\n\n⚡ ENTER MOBILE NUMBER 📍\n\n➡️ Enter your 10-digit mobile number:';
+      const autoWelcome = '✅ All channels joined! ' + t(userLang(userId), 'welcome');
       const autoEnts = customEmojiEntities(autoWelcome);
       const autoKb = mainMenuKeyboard();
       await bot.telegram.sendMessage(
@@ -1361,6 +1397,53 @@ function startBot() {
   // so the Score line has real history from the first professional message.
   try { db.backfillWins(); } catch (_) {}
   launchBot();
+  return bot;
+}
+
+// Clone bots (2026-12-15): admin panel se dusra token dalo, wahi bot
+// dusre naam se bhi chalega. Tokens config CLONE_BOTS me save hote hain,
+// restart par khud chalu ho jate hain.
+const cloneBots = new Map(); // username -> bot
+function savedClones() {
+  try { return JSON.parse(config.get('CLONE_BOTS') || '[]'); } catch (_) { return []; }
+}
+function saveClones(list) { config.set('CLONE_BOTS', JSON.stringify(list)); }
+async function startClone(token) {
+  const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || '';
+  const opts = proxyUrl ? { agent: new HttpsProxyAgent(proxyUrl) } : {};
+  const { Telegram } = require('telegraf');
+  const me = await new Telegram(token, opts).getMe();
+  if (cloneBots.has(me.username)) return me.username;
+  const bot = createBot(token);
+  cloneBots.set(me.username, bot);
+  const list = savedClones().filter((c) => c.username !== me.username);
+  list.push({ token, username: me.username });
+  saveClones(list);
+  console.log(`[bot] clone bot started: @${me.username}`);
+  return me.username;
+}
+async function stopClone(username) {
+  const bot = cloneBots.get(username);
+  if (bot) { try { bot.stop('clone removed'); } catch (_) {} cloneBots.delete(username); }
+  saveClones(savedClones().filter((c) => c.username !== username));
+  console.log(`[bot] clone bot stopped: @${username}`);
+}
+function listClones() { return [...cloneBots.keys()]; }
+
+let botStarted = false;
+function startBot() {
+  if (botStarted) return null;
+  const token = config.get('BOT_TOKEN');
+  if (!token) {
+    console.log('[bot] BOT_TOKEN not configured — waiting for setup wizard.');
+    return null;
+  }
+  botStarted = true;
+  const bot = createBot(token);
+  require('../src/clones').register({ startClone, stopClone, listClones });
+  for (const c of savedClones()) {
+    startClone(c.token).catch((e) => console.log(`[bot] clone @${c.username} start failed: ${e.message}`));
+  }
   return bot;
 }
 

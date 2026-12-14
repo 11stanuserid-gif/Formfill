@@ -46,6 +46,7 @@ function menuKeyboard() {
     [cbtn('🖼 Pack Photo', 'adm:packphoto')],
     [cbtn('🔑 Keys', 'adm:keys')],
     [cbtn('📣 Channels', 'adm:channels')],
+    [cbtn('🤖 Clone Bots', 'adm:clones')],
     [cbtn(config.get('CHROMIUM_DISABLED') === '1' ? '🚫 Browser: OFF' : '🌐 Browser: ON', 'adm:chromiumtoggle:menu')],
     [cbtn(config.get('USER_PANEL') === '0' ? '🔴 User Panel: OFF' : '🟢 User Panel: ON', 'adm:userpaneltoggle')],
   ]);
@@ -53,6 +54,24 @@ function menuKeyboard() {
 
 function backKeyboard(to) {
   return Markup.inlineKeyboard([[cbtn('⬅️ Back', to)]]);
+}
+
+async function showClones(ctx) {
+  const clones = require('../src/clones').listClones();
+  const lines = [
+    '🤖 Clone Bots',
+    '',
+    clones.length
+      ? 'Chal rahe clone bots:\n' + clones.map((u, i) => `${i + 1}. @${u}`).join('\n')
+      : 'Abhi koi clone bot nahi chal raha.',
+    '',
+    'Clone matlab: dusra bot, wahi sab kaam (form, points, admin panel).',
+    'BotFather se naya bot banao, uska token yahan dalo, bot chalu ho jayega.',
+  ];
+  const rows = clones.map((u) => [cbtn(`🗑 Band karo @${u}`, `adm:clonedel:${u}`)]);
+  rows.push([cbtn('➕ Add Clone Bot', 'adm:cloneadd')]);
+  rows.push([cbtn('⬅️ Back', 'adm:menu')]);
+  return show(ctx, lines.join('\n'), Markup.inlineKeyboard(rows));
 }
 
 function adminMenuText() {
@@ -304,6 +323,18 @@ function setupAdmin(bot) {
       if (action === 'stats') return showStats(ctx);
       if (action === 'keys') return showKeys(ctx);
       if (action === 'channels') return showChannels(ctx);
+      if (action === 'clones') return showClones(ctx);
+      if (action === 'cloneadd') {
+        adminState.set(ctx.from.id, { step: 'cloneadd' });
+        return show(ctx, '🤖 Naye bot ka token bhejo (BotFather se mila hua):', Markup.inlineKeyboard([
+          [cbtn('❌ Cancel', 'adm:clones')],
+        ]));
+      }
+      if (action === 'clonedel') {
+        await require('../src/clones').stopClone(param);
+        await ctx.reply(`🛑 Clone bot @${param} band ho gaya.`);
+        return showClones(ctx);
+      }
       if (action === 'channeladd') {
         adminState.set(ctx.from.id, { step: 'channeladd' });
         return show(ctx, '📣 Send the channel username or link (e.g. @mychannel or https://t.me/mychannel).\n\n📌 FOR VERIFICATION: First add this bot to your channel and make it ADMIN, then add the channel here.', Markup.inlineKeyboard([
@@ -547,6 +578,21 @@ function setupAdmin(bot) {
           ? `✅ Channel added: ${chat.title} (@${username}). Bot admin hai — gate live hai.`
           : `⚠️ Channel added: ${chat.title} (@${username}), lekin bot wahan ADMIN nahi hai. Bot ko admin banao, warna join check kaam nahi karega aur users bina join kiye andar aa jayenge.`);
         return showChannels(ctx);
+      }
+      if (st.step === 'cloneadd') {
+        if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(text)) {
+          await ctx.reply('Ye sahi bot token nahi lagta. BotFather wala poora token bhejo:');
+          return;
+        }
+        adminState.delete(ctx.from.id);
+        await ctx.reply('⏳ Clone bot chalu kar raha hoon...');
+        try {
+          const username = await require('../src/clones').startClone(text);
+          await ctx.reply(`✅ Clone bot live hai: @${username}\nUsme /admin bhej ke panel kholo.`);
+        } catch (e) {
+          await ctx.reply(`❌ Clone chalu nahi hua: ${(e && e.message) || e}`);
+        }
+        return showClones(ctx);
       }
       if (st.step === 'keyset') {
         if (!text || text.length < 8) {
