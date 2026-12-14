@@ -218,7 +218,7 @@ function joinGateText(status) {
 function joinGateKeyboard(missing) {
   const list = missing && missing.length ? missing : REQUIRED_CHANNELS;
   const rows = list.map((c) => [Markup.button.url(c.title, c.link)]);
-  rows.push([Markup.button.callback('✅ I Joined', 'check_joined')]);
+  rows.push([{ text: '✅ I Joined', callback_data: 'check_joined', style: 'success' }]);
   return Markup.inlineKeyboard(rows);
 }
 // 1 point = 1 OTP request (form fill). New users start with 3 free points.
@@ -247,12 +247,21 @@ function referralLink(telegramId) {
 // (2026-12-10, user showed the "Shona Paglu" bot as the reference): the
 // main action + wallet on top, referral + daily bonus next, stats last.
 function mainMenuKeyboard() {
-  return Markup.keyboard([
-    ['🚀 Start', '💰 Wallet'],
-    ['🤝 Refer & Earn', '🎁 Daily Bonus'],
-    ['📊 My Stats', '⚙️ Set Proxy'],
-    ['🏆 Winners', '🥇 Leaderboard'],
-  ]).resize();
+  // Colourful buttons (Bot API 9.4 style: success=green, primary=blue,
+  // danger=red) — user request 2026-12-15.
+  const btn = (text, style) => ({ text, style });
+  return {
+    reply_markup: {
+      keyboard: [
+        [btn('🚀 Start', 'success')],
+        [btn('💰 Wallet', 'primary'), btn('🎁 Daily Bonus', 'success')],
+        [btn('🤝 Refer & Earn', 'primary'), btn('🏆 Winners', 'success')],
+        [btn('⚙️ Set Proxy', 'danger')],
+      ],
+      resize_keyboard: true,
+      is_persistent: true,
+    },
+  };
 }
 function walletText(u, telegramId) {
   const points = isAdminUser(telegramId) ? 'Unlimited' : String(u.points || 0);
@@ -463,7 +472,7 @@ function startBot() {
       // Replace the "Sending OTP..." message with the OTP-sent message
       // (so "Sending OTP..." disappears); fall back to a new message if
       // the edit fails. The 🔁 Resend OTP button rides on this message.
-      const resendKb = Markup.inlineKeyboard([[Markup.button.callback('🔁 Resend OTP', 'resend_otp')]]);
+      const resendKb = Markup.inlineKeyboard([[{ text: '🔁 Resend OTP', callback_data: 'resend_otp', style: 'primary' }]]);
       await ctx.telegram.editMessageText(ctx.chat.id, sendingMsgId, undefined, otpText, resendKb).catch(async () => {
         await ctx.reply(otpText, resendKb);
       });
@@ -904,6 +913,10 @@ function startBot() {
 
   // Result re-view (2026-12-15): My Stats order buttons resend the stored
   // result text + screenshot. Own orders only (admin can view any).
+  bot.action('leaderboard', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    await showLeaderboard(ctx);
+  });
   bot.action(/^vieworder:(\d+)$/, async (ctx) => {
     const orderId = Number(ctx.match[1]);
     await ctx.answerCbQuery().catch(() => {});
@@ -980,25 +993,7 @@ function startBot() {
       return;
     }
     // Reply-keyboard menu buttons (their tap sends the label as text).
-    if (text === '💰 Wallet') {
-      const u = db.getUser(ctx.from.id) || { points: 0, referrals_count: 0 };
-      await ctx.reply(walletText(u, ctx.from.id), mainMenuKeyboard());
-      return;
-    }
-    if (text === '🤝 Refer & Earn' || text === '👥 Refer and Earn') {
-      const u = db.getUser(ctx.from.id) || { points: 0, referrals_count: 0 };
-      await ctx.reply(referText(u, ctx.from.id), mainMenuKeyboard());
-      return;
-    }
-    if (text === '🏆 Winners') {
-      await showWinners(ctx);
-      return;
-    }
-    if (text === '🥇 Leaderboard') {
-      await showLeaderboard(ctx);
-      return;
-    }
-    if (text === '📊 My Stats' || text === '📋 My Orders') {
+    if (text === '💰 Wallet' || text === '📊 My Stats' || text === '📋 My Orders') {
       const u = db.getUser(ctx.from.id) || { points: 0, referrals_count: 0 };
       const my = db.getDb().prepare(
         `SELECT COUNT(*) c, SUM(CASE WHEN win = 1 THEN 1 ELSE 0 END) w FROM orders WHERE user_telegram_id = ? AND status = 'success'`
@@ -1009,12 +1004,10 @@ function startBot() {
          WHERE o.user_telegram_id = ? ORDER BY o.id DESC LIMIT 5`
       ).all(ctx.from.id);
       const lines = [
-        '📊 My Stats',
+        walletText(u, ctx.from.id),
         '',
-        `💰 Points: ${isAdminUser(ctx.from.id) ? 'Unlimited' : (u.points || 0)}`,
         `✅ My Forms: ${my.c || 0}  •  🏆 My Wins: ${my.w || 0}`,
         `🌍 All Users: ${site.wins} Wins / ${site.claims} Claims`,
-        `👥 Referrals: ${u.referrals_count || 0}`,
       ];
       if (rows.length) {
         lines.push('');
@@ -1027,6 +1020,21 @@ function startBot() {
         lines.push('No orders yet.');
         await ctx.reply(lines.join('\n'), mainMenuKeyboard());
       }
+      return;
+    }
+    if (text === '🤝 Refer & Earn' || text === '👥 Refer and Earn') {
+      const u = db.getUser(ctx.from.id) || { points: 0, referrals_count: 0 };
+      await ctx.reply(referText(u, ctx.from.id), Markup.inlineKeyboard([
+        [{ text: '🥇 Leaderboard', callback_data: 'leaderboard', style: 'primary' }],
+      ]));
+      return;
+    }
+    if (text === '🏆 Winners') {
+      await showWinners(ctx);
+      return;
+    }
+    if (text === '🥇 Leaderboard') {
+      await showLeaderboard(ctx);
       return;
     }
     if (text === '🎁 Daily Bonus') {
