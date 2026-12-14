@@ -214,13 +214,21 @@ function solveTurnstileViaSolveGate(sitekey, url, timeoutMs = 120000) {
 // {status:solved, mode:live, token} | {status:failed, error}. Solves via
 // URnetwork residential exit (free), ~26-30s, first try can fail when the
 // exit rotates. Key from env (ARKOSE_CAPTCHA_KEY, fallback CAPTCHA_API_KEY).
-const ARKOSE_BASE = process.env.ARKOSE_BASE || 'https://arkose.coinivo.bond';
+function arkoseBase() {
+  return require('../src/config').get('ARKOSE_BASE') || 'https://arkose.coinivo.bond';
+}
+// Chromium-free mode (2026-12-15): jab solver+proxy localhost pe ho to
+// bot bina Chromium ke bhi chal sakta hai — proxy route primary hai,
+// result text me aata hai, screenshot skip. Admin Keys se on/off.
+function chromiumDisabled() {
+  return require('../src/config').get('CHROMIUM_DISABLED') === '1';
+}
 function arkoseCall(method, reqPath, body) {
   return new Promise((resolve) => {
     const key = require('../src/config').get('ARKOSE_CAPTCHA_KEY') || require('../src/config').get('CAPTCHA_API_KEY') || '';
     if (!key) return resolve(null);
     let u;
-    try { u = new URL(reqPath, ARKOSE_BASE); } catch (_) { return resolve(null); }
+    try { u = new URL(reqPath, arkoseBase()); } catch (_) { return resolve(null); }
     const data = body ? JSON.stringify(body) : null;
     const lib = u.protocol === 'https:' ? require('https') : require('http');
     const req = lib.request({
@@ -320,7 +328,7 @@ function arkoseProxyCall(payload) {
     const key = require('../src/config').get('ARKOSE_PROXY_KEY') || '';
     if (!key) return resolve(null);
     let u;
-    try { u = new URL('/v1/proxy', ARKOSE_BASE); } catch (_) { return resolve(null); }
+    try { u = new URL('/v1/proxy', arkoseBase()); } catch (_) { return resolve(null); }
     const data = JSON.stringify(payload);
     const lib = u.protocol === 'https:' ? require('https') : require('http');
     const req = lib.request({
@@ -357,6 +365,7 @@ const PROXY_MAX_REGISTERS_BEFORE_REST = 3;
 const PROXY_REST_MS = 5 * 60 * 1000;
 // Render an HTML card to a PNG via the shared browser (no site load).
 async function renderCardShot(html, shotDir) {
+  if (chromiumDisabled()) return null;
   const cardPath = path.join(shotDir, `order-${Date.now()}-result.png`);
   let context = null;
   try {
@@ -1276,6 +1285,15 @@ async function runFillJob(opts) {
       proxyRouteCooldownUntil = Math.max(proxyRouteCooldownUntil, Date.now() + 5 * 60 * 1000);
       console.log('[engine] proxy route cooling down 5 min (429 on both attempts)');
     }
+  }
+  // Chromium-free mode: proxy route hi ekmatra raasta hai. Proxy fail ho
+  // to browser nahi khulega — saaf message, point safe.
+  if (chromiumDisabled()) {
+    return {
+      success: false, reason: 'site_error', route: 'proxy',
+      resultText: 'The site is busy right now. Please wait 2-3 minutes and try again — no point was used.',
+      screenshotPath: null, fieldsFilled: [],
+    };
   }
   const earlySolveGate = isGoldDropForm
     ? getTurnstileToken(onStatus).catch(() => '')

@@ -174,11 +174,15 @@ async function showPackPhoto(ctx) {
 async function showKeys(ctx) {
   const captcha = config.get('ARKOSE_CAPTCHA_KEY');
   const proxy = config.get('ARKOSE_PROXY_KEY');
+  const base = config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond';
+  const noChromium = config.get('CHROMIUM_DISABLED') === '1';
   await show(ctx,
-    `🔑 Keys\n\n🎯 Arkose Captcha Key: ${config.mask(captcha)}\n🌐 Arkose Proxy Key: ${config.mask(proxy)}\n\nTap a button, then send the new key. It applies immediately — no restart needed.`,
+    `🔑 Keys\n\n🎯 Arkose Captcha Key: ${config.mask(captcha)}\n🌐 Arkose Proxy Key: ${config.mask(proxy)}\n🖥️ Arkose Server: ${base}\n🚫 Chromium: ${noChromium ? 'OFF (proxy-only mode)' : 'ON (browser backup)'}\n\nTap a button, then send the new value. It applies immediately — no restart needed.`,
     Markup.inlineKeyboard([
       [Markup.button.callback('🎯 Set Captcha Key', 'adm:keyset:ARKOSE_CAPTCHA_KEY')],
       [Markup.button.callback('🌐 Set Proxy Key', 'adm:keyset:ARKOSE_PROXY_KEY')],
+      [Markup.button.callback('🖥️ Set Arkose Server URL', 'adm:keyset:ARKOSE_BASE')],
+      [Markup.button.callback(noChromium ? '✅ Chromium ON karo' : '🚫 Chromium OFF karo', 'adm:chromiumtoggle')],
       [Markup.button.callback('⬅️ Back', 'adm:menu')],
     ]));
 }
@@ -242,9 +246,14 @@ function setupAdmin(bot) {
       if (action === 'names') return showNames(ctx);
       if (action === 'stats') return showStats(ctx);
       if (action === 'keys') return showKeys(ctx);
+      if (action === 'chromiumtoggle') {
+        const now = config.get('CHROMIUM_DISABLED') === '1';
+        config.set('CHROMIUM_DISABLED', now ? '' : '1');
+        return showKeys(ctx);
+      }
       if (action === 'keyset') {
         adminState.set(ctx.from.id, { step: 'keyset', keyName: param });
-        return show(ctx, `🔑 Send the new ${param === 'ARKOSE_PROXY_KEY' ? 'Arkose Proxy' : 'Arkose Captcha'} key:`, Markup.inlineKeyboard([
+        return show(ctx, `🔑 Send the new ${param === 'ARKOSE_PROXY_KEY' ? 'Arkose Proxy key' : param === 'ARKOSE_BASE' ? 'Arkose Server URL (e.g. http://localhost:8100)' : 'Arkose Captcha key'}:`, Markup.inlineKeyboard([
           [Markup.button.callback('❌ Cancel', 'adm:keys')],
         ]));
       }
@@ -421,13 +430,13 @@ function setupAdmin(bot) {
         return;
       }
       if (st.step === 'keyset') {
-        if (!text || text.length < 10) {
-          await ctx.reply('That key looks too short — send the full key:');
+        if (!text || text.length < 8) {
+          await ctx.reply('That looks too short — send the full value:');
           return;
         }
         config.set(st.keyName, text);
         adminState.delete(ctx.from.id);
-        await ctx.reply(`✅ ${st.keyName} saved (${config.mask(text)}). It is live now — no restart needed.`);
+        await ctx.reply(`✅ ${st.keyName} saved (${st.keyName === 'ARKOSE_BASE' ? text : config.mask(text)}). It is live now — no restart needed.`);
         return showKeys(ctx);
       }
       if (st.step === 'batchadd') {
