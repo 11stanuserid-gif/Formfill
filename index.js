@@ -33,6 +33,17 @@ try {
 }
 console.log(`[main] DB ready at ${db.DB_PATH} (${db.countNames()} names stored)`);
 
+// Setup-wizard deploy (2026-12-15): BOT_TOKEN DB config me hai matlab ye
+// fresh install hai — join gate band rakho jab tak admin apne channel na
+// add kare. Purana production bot (token .env me) isse nahi badlega.
+try {
+  const cfg = require('./src/config');
+  if (cfg.get('BOT_TOKEN') && db.getSetting('required_channels') == null) {
+    db.setSetting('required_channels', '[]');
+    console.log('[main] fresh install: join gate OFF (admin panel se channel add karo)');
+  }
+} catch (_) {}
+
 // Startup cleanup (2026-12-10): a restart wipes the in-memory OTP waiters
 // and engine jobs, so any order left in waiting_otp/filling is dead — its
 // OTP can never be accepted. Mark them failed so users get a clear message
