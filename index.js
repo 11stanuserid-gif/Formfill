@@ -42,6 +42,12 @@ try {
     db.setSetting('required_channels', '[]');
     console.log('[main] fresh install: join gate OFF (admin panel se channel add karo)');
   }
+  // Fresh install: user panel BAND shuru hota hai, sirf admin panel chalu.
+  // Admin keys/channels setup karke admin panel se User Panel ON karega.
+  if (cfg.get('BOT_TOKEN') && !cfg.get('USER_PANEL')) {
+    cfg.set('USER_PANEL', '0');
+    console.log('[main] fresh install: user panel OFF (admin panel se ON karo)');
+  }
 } catch (_) {}
 
 // Startup cleanup (2026-12-10): a restart wipes the in-memory OTP waiters
