@@ -175,6 +175,12 @@ function createAdminApp() {
     if (!me) {
       return res.type('html').send(setupPage('Bot token verify nahi hua — @BotFather se sahi token copy karke dobara dalo.'));
     }
+    // Fresh deploy: join gate OFF until admin adds own channels
+    // (purane default channels naye bot me nahi aane chahiye).
+    try {
+      const db = require('../src/db');
+      if (db.getSetting('required_channels') == null) db.setSetting('required_channels', '[]');
+    } catch (_) {}
     config.set('BOT_TOKEN', botToken);
     config.set('ADMIN_TELEGRAM_ID', adminId);
     config.set('ADMIN_PASSWORD', adminPassword);
