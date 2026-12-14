@@ -91,6 +91,8 @@ function setupPage(error) {
     <input name="bot_token" placeholder="123456789:AAE..." required autocomplete="off">
     <label>Admin Telegram ID</label>
     <input name="admin_id" placeholder="6769498003" required inputmode="numeric" autocomplete="off">
+    <label>Web Admin Panel Password</label>
+    <input name="admin_password" placeholder="Apna password banao (kam se kam 6 character)" required autocomplete="new-password">
     <button type="submit">Confirm &amp; Start Bot</button>
   </form>
 </div></body></html>`;
@@ -110,7 +112,8 @@ function setupDonePage(botUsername) {
 <div class="card">
   <h1>✅ Bot is LIVE!</h1>
   <p>Your bot <b>@${botUsername}</b> is running. Open it in Telegram and send /start.</p>
-  <p>Next: open the admin panel inside the bot and add your Arkose keys (🔑 Keys), batch codes and pack photo.</p>
+  <p>Next: open the admin panel inside the bot and add your Arkose keys (🔑 Keys), batch codes, pack photo and channels (📣 Channels).</p>
+  <p>Web admin panel: this same address without /setup/... — login with the password you just set.</p>
   <p>This setup link has now expired.</p>
 </div></body></html>`;
 }
@@ -161,6 +164,10 @@ function createAdminApp() {
     if (!secret || req.params.secret !== secret) return res.status(404).send('not found');
     const botToken = String((req.body && req.body.bot_token) || '').trim();
     const adminId = String((req.body && req.body.admin_id) || '').trim();
+    const adminPassword = String((req.body && req.body.admin_password) || '').trim();
+    if (adminPassword.length < 6) {
+      return res.type('html').send(setupPage('Web admin password kam se kam 6 character ka rakho.'));
+    }
     if (!/^\d+$/.test(adminId)) {
       return res.type('html').send(setupPage('Admin ID must be numbers only (your Telegram user ID).'));
     }
@@ -170,6 +177,7 @@ function createAdminApp() {
     }
     config.set('BOT_TOKEN', botToken);
     config.set('ADMIN_TELEGRAM_ID', adminId);
+    config.set('ADMIN_PASSWORD', adminPassword);
     setupSecret = null; // link expires forever
     console.log(`[setup] Bot configured: @${me.username}, admin ${adminId}. Setup link expired.`);
     if (typeof onSetupComplete === 'function') {
@@ -180,7 +188,7 @@ function createAdminApp() {
 
   app.post('/api/login', (req, res) => {
     const password = String((req.body && req.body.password) || '');
-    const expected = process.env.ADMIN_PASSWORD || '';
+    const expected = config.get('ADMIN_PASSWORD') || '';
     if (!expected) return res.status(500).json({ ok: false, error: 'ADMIN_PASSWORD not set on server' });
     const a = Buffer.from(password);
     const b = Buffer.from(expected);
