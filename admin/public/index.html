@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FormFill Bot — Admin Panel</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #f1f3f5;
+    --card: #ffffff;
+    --text: #1a1d21;
+    --muted: #6c757d;
+    --border: #dee2e6;
+    --primary: #2563eb;
+    --primary-dark: #1d4ed8;
+    --sidebar: #111827;
+    --sidebar-text: #d1d5db;
+    --sidebar-active: #2563eb;
+    --green: #16a34a;
+    --green-bg: #dcfce7;
+    --red: #dc2626;
+    --red-bg: #fee2e2;
+    --amber: #d97706;
+    --amber-bg: #fef3c7;
+    --blue-bg: #dbeafe;
+    --gray-bg: #e5e7eb;
+  }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.5; }
+  a { color: var(--primary); }
+
+  /* ---------- Login ---------- */
+  #login-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .login-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 32px 28px; width: 100%; max-width: 380px; box-shadow: 0 4px 24px rgba(0,0,0,.08); }
+  .login-card h1 { font-size: 22px; margin-bottom: 4px; }
+  .login-card p { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+  .login-card label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+  .login-card input { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 15px; margin-bottom: 14px; }
+  .login-card input:focus { outline: 2px solid var(--primary); border-color: var(--primary); }
+
+  /* ---------- Layout ---------- */
+  #app { display: none; min-height: 100vh; }
+  #app.visible { display: flex; }
+  .sidebar { width: 220px; flex-shrink: 0; background: var(--sidebar); color: var(--sidebar-text); padding: 20px 0; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
+  .sidebar h1 { color: #fff; font-size: 18px; padding: 0 20px 4px; }
+  .sidebar .sub { padding: 0 20px 20px; font-size: 12px; color: #9ca3af; }
+  .nav-btn { display: block; width: 100%; text-align: left; background: none; border: none; color: var(--sidebar-text); padding: 11px 20px; font-size: 15px; cursor: pointer; border-left: 3px solid transparent; }
+  .nav-btn:hover { background: #1f2937; color: #fff; }
+  .nav-btn.active { background: #1f2937; color: #fff; border-left-color: var(--sidebar-active); font-weight: 600; }
+  .sidebar .spacer { flex: 1; }
+  .sidebar .logout { margin: 0 12px; }
+  .main { flex: 1; min-width: 0; padding: 24px; }
+  .main h2 { font-size: 22px; margin-bottom: 4px; }
+  .main .hint { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+
+  .tab { display: none; }
+  .tab.active { display: block; }
+
+  /* ---------- Cards / stats ---------- */
+  .stats-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .stat-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .stat-card .label { font-size: 13px; color: var(--muted); }
+  .stat-card .value { font-size: 26px; font-weight: 700; margin-top: 4px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 18px; }
+  .card h3 { font-size: 16px; margin-bottom: 12px; }
+
+  /* ---------- Forms / inputs / buttons ---------- */
+  label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 5px; }
+  input[type="text"], input[type="url"], input[type="number"], input[type="password"], textarea, select {
+    width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; font-family: inherit; background: #fff; color: var(--text);
+  }
+  input:focus, textarea:focus, select:focus { outline: 2px solid var(--primary); border-color: var(--primary); }
+  textarea { min-height: 120px; resize: vertical; font-family: ui-monospace, monospace; font-size: 13px; }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .form-grid .full { grid-column: 1 / -1; }
+  .check-row { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+  .check-row input { width: auto; }
+  .btn { display: inline-block; padding: 9px 16px; border: none; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; background: var(--primary); color: #fff; }
+  .btn:hover { background: var(--primary-dark); }
+  .btn:disabled { opacity: .6; cursor: not-allowed; }
+  .btn-secondary { background: #e5e7eb; color: var(--text); }
+  .btn-secondary:hover { background: #d1d5db; }
+  .btn-danger { background: var(--red); color: #fff; }
+  .btn-danger:hover { background: #b91c1c; }
+  .btn-small { padding: 5px 10px; font-size: 13px; border-radius: 6px; }
+  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+  .toolbar input { max-width: 320px; }
+  .toolbar .grow { flex: 1; }
+
+  /* ---------- Tables ---------- */
+  .table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: #f8f9fa; font-size: 13px; color: var(--muted); white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  td .url { word-break: break-all; color: var(--muted); font-size: 13px; }
+  td .truncate { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .actions { white-space: nowrap; }
+  .actions .btn { margin-right: 6px; }
+  .empty { padding: 24px; text-align: center; color: var(--muted); }
+
+  /* ---------- Badges ---------- */
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .badge-success { background: var(--green-bg); color: var(--green); }
+  .badge-failed { background: var(--red-bg); color: var(--red); }
+  .badge-pending { background: var(--amber-bg); color: var(--amber); }
+  .badge-info { background: var(--blue-bg); color: var(--primary-dark); }
+  .badge-gray { background: var(--gray-bg); color: #374151; }
+  .badge-set { background: var(--green-bg); color: var(--green); }
+  .badge-notset { background: var(--red-bg); color: var(--red); }
+
+  .msg { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; display: none; }
+  .msg.show { display: block; }
+  .msg.error { background: var(--red-bg); color: var(--red); }
+  .msg.ok { background: var(--green-bg); color: var(--green); }
+  .note { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 12px 14px; font-size: 14px; margin-bottom: 16px; }
+  .settings-row { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .settings-row:last-child { border-bottom: none; }
+  .settings-row .key { font-weight: 700; font-family: ui-monospace, monospace; font-size: 14px; }
+  .settings-row .val { color: var(--muted); font-size: 13px; word-break: break-all; }
+  .pager { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+  .pager span { color: var(--muted); font-size: 14px; }
+
+  @media (max-width: 760px) {
+    #app.visible { flex-direction: column; }
+    .sidebar { width: 100%; height: auto; position: static; flex-direction: row; flex-wrap: wrap; padding: 10px; align-items: center; }
+    .sidebar h1, .sidebar .sub { padding: 0 10px; }
+    .nav-btn { width: auto; padding: 8px 12px; border-left: none; border-bottom: 3px solid transparent; }
+    .nav-btn.active { border-bottom-color: var(--sidebar-active); }
+    .sidebar .spacer { display: none; }
+    .sidebar .logout { margin: 4px 0 0 10px; }
+    .main { padding: 16px; }
+    .form-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ============ LOGIN ============ -->
+<div id="login-screen">
+  <div class="login-card">
+    <h1>FormFill Bot — Admin</h1>
+    <p>Admin panel kholne ke liye password daalein.</p>
+    <div id="login-error" class="msg error"></div>
+    <form id="login-form">
+      <label for="login-password">Password</label>
+      <input type="password" id="login-password" autocomplete="current-password" required autofocus>
+      <button type="submit" class="btn" id="login-btn" style="width:100%">Login</button>
+    </form>
+  </div>
+</div>
+
+<!-- ============ APP ============ -->
+<div id="app">
+  <aside class="sidebar">
+    <h1>FormFill Bot</h1>
+    <div class="sub">Admin Panel</div>
+    <button class="nav-btn active" data-tab="dashboard">Dashboard</button>
+    <button class="nav-btn" data-tab="forms">Forms</button>
+    <button class="nav-btn" data-tab="names">Names</button>
+    <button class="nav-btn" data-tab="orders">Orders</button>
+    <button class="nav-btn" data-tab="users">Users</button>
+    <button class="nav-btn" data-tab="settings">Settings</button>
+    <div class="spacer"></div>
+    <button class="btn btn-secondary btn-small logout" id="logout-btn">Logout</button>
+  </aside>
+
+  <main class="main">
+    <div id="global-msg" class="msg"></div>
+
+    <!-- Dashboard -->
+    <section class="tab active" id="tab-dashboard">
+      <h2>Dashboard</h2>
+      <p class="hint">Sab kuch ek nazar mein — forms, orders aur users.</p>
+      <div class="stats-grid" id="stats-grid">
+        <div class="stat-card"><div class="label">Total Forms</div><div class="value" id="stat-totalForms">—</div></div>
+        <div class="stat-card"><div class="label">Active Forms</div><div class="value" id="stat-activeForms">—</div></div>
+        <div class="stat-card"><div class="label">Total Orders</div><div class="value" id="stat-totalOrders">—</div></div>
+        <div class="stat-card"><div class="label">Success Orders</div><div class="value" id="stat-successOrders">—</div></div>
+        <div class="stat-card"><div class="label">Failed Orders</div><div class="value" id="stat-failedOrders">—</div></div>
+        <div class="stat-card"><div class="label">Pending Orders</div><div class="value" id="stat-pendingOrders">—</div></div>
+        <div class="stat-card"><div class="label">Success Rate</div><div class="value" id="stat-successRate">—</div></div>
+        <div class="stat-card"><div class="label">Total Users</div><div class="value" id="stat-totalUsers">—</div></div>
+        <div class="stat-card"><div class="label">Total Names</div><div class="value" id="stat-totalNames">—</div></div>
+      </div>
+      <div class="card">
+        <h3>Recent Orders</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ID</th><th>User</th><th>Form</th><th>Status</th><th>Date</th></tr></thead>
+            <tbody id="recent-orders-body"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Forms -->
+    <section class="tab" id="tab-forms">
+      <h2>Forms</h2>
+      <p class="hint">Jo forms bot bharega, unhe yahan add / edit karein.</p>
+      <div class="card">
+        <h3 id="form-editor-title">Add Form</h3>
+        <form id="form-editor">
+          <input type="hidden" id="form-id">
+          <div class="form-grid">
+            <div>
+              <label for="form-name">Form Name</label>
+              <input type="text" id="form-name" placeholder="e.g. PAN Card Form" required>
+            </div>
+            <div class="full">
+              <label for="form-url">Form URL</label>
+              <input type="url" id="form-url" placeholder="https://example.com/form" required>
+            </div>
+            <div class="full">
+              <label for="form-otp-request-url">OTP Request endpoint URL (optional)</label>
+              <input type="url" id="form-otp-request-url" placeholder="https://example.com/api/send-otp">
+            </div>
+            <div class="full">
+              <label for="form-otp-verify-url">OTP Verify endpoint URL (optional)</label>
+              <input type="url" id="form-otp-verify-url" placeholder="https://example.com/api/verify-otp">
+            </div>
+            <div class="full">
+              <label class="check-row"><input type="checkbox" id="form-active" checked> Active (bot is form ko use karega)</label>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="submit" class="btn" id="form-save-btn">Save</button>
+            <button type="button" class="btn btn-secondary" id="form-cancel-btn">Cancel / Clear</button>
+          </div>
+        </form>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>Name</th><th>Form URL</th><th>OTP Request</th><th>OTP Verify</th><th>Active</th><th>Created</th><th>Actions</th></tr></thead>
+          <tbody id="forms-body"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Names -->
+    <section class="tab" id="tab-names">
+      <h2>Names</h2>
+      <p class="hint">Bot forms bharne ke liye inhi names mein se ek random name use karta hai.</p>
+      <div class="toolbar">
+        <input type="text" id="names-search" placeholder="Search name…">
+        <button class="btn" id="names-search-btn">Search</button>
+        <span class="grow"></span>
+        <span id="names-count" style="color:var(--muted); font-size:14px;"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>First Name</th><th>Last Name</th><th>Full Name</th><th>Gender</th></tr></thead>
+          <tbody id="names-body"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <button class="btn btn-secondary btn-small" id="names-prev">← Prev</button>
+        <span id="names-page-info"></span>
+        <button class="btn btn-secondary btn-small" id="names-next">Next →</button>
+      </div>
+
+      <div class="card" style="margin-top:20px;">
+        <h3>CSV Import</h3>
+        <p style="color:var(--muted); font-size:14px; margin-bottom:10px;">Header zaroor ho: <code>first_name,last_name,gender</code> — ek line mein ek name.</p>
+        <textarea id="names-csv" placeholder="first_name,last_name,gender&#10;Rahul,Sharma,male&#10;Priya,Verma,female"></textarea>
+        <div class="btn-row"><button class="btn" id="names-import-btn">Import CSV</button></div>
+      </div>
+
+      <div class="card">
+        <h3>Generate Names</h3>
+        <p style="color:var(--muted); font-size:14px; margin-bottom:10px;">Random Indian names generate karein aur database mein add karein.</p>
+        <div class="toolbar">
+          <label for="names-generate-count" style="margin:0;">Count</label>
+          <input type="number" id="names-generate-count" value="500" min="1" max="10000" style="max-width:140px;">
+          <button class="btn" id="names-generate-btn">Generate</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Orders -->
+    <section class="tab" id="tab-orders">
+      <h2>Orders</h2>
+      <p class="hint">Saare orders — status aur result dekhein.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>User</th><th>Form</th><th>Phone</th><th>Status</th><th>Name Used</th><th>Email Used</th><th>Result</th><th>Date</th></tr></thead>
+          <tbody id="orders-body"><tr><td colspan="9" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Users -->
+    <section class="tab" id="tab-users">
+      <h2>Users</h2>
+      <p class="hint">Telegram se aaye hue saare users.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Telegram ID</th><th>Username</th><th>First Name</th><th>Phone</th><th>Points</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody id="users-body"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section class="tab" id="tab-settings">
+      <h2>Settings</h2>
+      <p class="hint">Bot ki keys aur config — sirf set / not-set dikhaya jata hai, key ki value kabhi nahi dikhayi jati.</p>
+      <div class="note">Keys yahan se change nahi hoti. Keys server ke <strong>.env</strong> file mein set ki jati hain — .env update karke server restart karein, phir yahan status update ho jayega.</div>
+      <div class="card">
+        <div class="settings-row"><div><div class="key">BOT_TOKEN</div><div class="val">Telegram bot token</div></div><span id="set-botToken" class="badge badge-gray">—</span></div>
+        <div class="settings-row"><div><div class="key">EMAIL_API_KEY</div><div class="val" id="set-emailBase">Base URL: —</div></div><span id="set-emailApiKey" class="badge badge-gray">—</span></div>
+        <div class="settings-row"><div><div class="key">CAPTCHA_API_KEY</div><div class="val" id="set-captchaBase">Base URL: —</div></div><span id="set-captchaApiKey" class="badge badge-gray">—</span></div>
+        <div class="settings-row"><div><div class="key">EMAIL_DOMAIN</div><div class="val">Bot emails ke liye domain</div></div><span id="set-emailDomain" class="badge badge-gray">—</span></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+# FormFill Bot — deploy anywhere with:  docker compose up -d
+services:
+  formfill-bot:
+    build: .
+    container_name: formfill-bot
+    restart: always
+    env_file:
+      - .env
+    environment:
+      - ADMIN_PORT=3101
+    ports:
+      - "3101:3101"
+    volumes:
+      # Persistent data: DB (users/points/orders), screenshots,
+      # pack photos, backups. Survives updates and restarts.
+      - ./data:/app/data
+    # Chromium needs shared memory; give it room.
+    shm_size: "1gb"

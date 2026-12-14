@@ -1,0 +1,15 @@
+node_modules
+.env
+.git
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/screenshots
+data/backups
+data/pack-photos
+data/proxy-pool.json
+data/proxy-geo-cache.json
+data/arkose-health.json
+data/batch-rotation.json
+data/pin-rotation.json
+*.log

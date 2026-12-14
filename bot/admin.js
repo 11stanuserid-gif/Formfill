@@ -1,0 +1,531 @@
+// In-bot admin panel for formfill-bot.
+//
+// Opened ONLY by the secret command /admin8779738275admin, and ONLY for the
+// admin's Telegram user ID (ADMIN_TELEGRAM_ID env, default 6769498003).
+// Any other user sending the command or tapping admin buttons gets NO reply
+// at all — silent ignore, so the command stays secret.
+//
+// State is kept in a plain Map (same pattern as otpWaiters in index.js).
+// No Telegraf scenes, no new dependencies. The web admin panel is untouched
+// and stays as a backup.
+const { Markup } = require('telegraf');
+const fs = require('fs');
+const path = require('path');
+const db = require('../src/db');
+const config = require('../src/config');
+
+const ADMIN_COMMAND = 'admin8779738275admin';
+const ADMIN_ID = config.adminId(); // fallback for legacy calls; isAdmin reads live config
+
+// userId -> { step: 'name' | 'url' | 'otp_req' | 'otp_ver' | 'addpts' | 'rempts', name?, form_url?, otp_request_url?, userId?, }
+const adminState = new Map();
+
+function isAdmin(ctx) {
+  return Boolean(ctx.from && String(ctx.from.id) === config.adminId());
+}
+
+function menuKeyboard() {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback('📋 Forms', 'adm:forms')],
+    [Markup.button.callback('🧾 Orders', 'adm:orders')],
+    [Markup.button.callback('👥 Users', 'adm:users')],
+    [Markup.button.callback('📛 Names', 'adm:names')],
+    [Markup.button.callback('📊 Stats', 'adm:stats')],
+    [Markup.button.callback('📢 Broadcast', 'adm:broadcast')],
+    [Markup.button.callback('🔖 Batch Codes', 'adm:batchcodes')],
+    [Markup.button.callback('🖼 Pack Photo', 'adm:packphoto')],
+    [Markup.button.callback('🔑 Keys', 'adm:keys')],
+  ]);
+}
+
+function backKeyboard(to) {
+  return Markup.inlineKeyboard([[Markup.button.callback('⬅️ Back', to)]]);
+}
+
+function adminMenuText() {
+  return '🛠 Admin Panel\n\nManage forms, orders, users and stats from here.\n(The web panel is still available as a backup.)';
+}
+
+async function show(ctx, text, keyboard) {
+  // Navigation via callbacks edits the same message; fall back to a fresh
+  // reply if editing fails (message deleted, too old, or same content).
+  try {
+    await ctx.editMessageText(text, { reply_markup: keyboard.reply_markup });
+  } catch (_) {
+    await ctx.reply(text, keyboard);
+  }
+}
+
+async function showMenu(ctx) {
+  await show(ctx, adminMenuText(), menuKeyboard());
+}
+
+async function showForms(ctx) {
+  const forms = db.listForms(false);
+  if (!forms.length) {
+    return show(ctx, '📋 Forms\n\nNo form yet. Add one:', Markup.inlineKeyboard([
+      [Markup.button.callback('➕ Add Form', 'adm:formadd')],
+      [Markup.button.callback('⬅️ Menu', 'adm:menu')],
+    ]));
+  }
+  const lines = forms.map((f) =>
+    `${f.active ? '✅' : '❌'} #${f.id} ${f.name}\n   ${f.form_url}` +
+    `${f.otp_request_url ? `\n   OTP req: ${f.otp_request_url}` : ''}` +
+    `${f.otp_verify_url ? `\n   OTP verify: ${f.otp_verify_url}` : ''}`);
+  const buttons = forms.map((f) => [
+    Markup.button.callback(`${f.active ? '✅' : '❌'} ${f.name}`, `adm:form:${f.id}`),
+  ]);
+  buttons.push([Markup.button.callback('➕ Add Form', 'adm:formadd')]);
+  buttons.push([Markup.button.callback('⬅️ Menu', 'adm:menu')]);
+  await show(ctx, `📋 Forms (${forms.length})\n\n${lines.join('\n\n')}`, Markup.inlineKeyboard(buttons));
+}
+
+async function showFormDetail(ctx, id) {
+  const f = db.getForm(id);
+  if (!f) return showForms(ctx);
+  const text = `📝 Form #${f.id}\n\nNaam: ${f.name}\nURL: ${f.form_url}\nOTP Request URL: ${f.otp_request_url || '—'}\nOTP Verify URL: ${f.otp_verify_url || '—'}\nStatus: ${f.active ? '✅ Active' : '❌ Inactive'}`;
+  await show(ctx, text, Markup.inlineKeyboard([
+    [Markup.button.callback(f.active ? '❌ Deactivate' : '✅ Activate', `adm:formtog:${f.id}`)],
+    [Markup.button.callback('🗑 Delete', `adm:formdel:${f.id}`)],
+    [Markup.button.callback('⬅️ Forms', 'adm:forms')],
+  ]));
+}
+
+async function showOrders(ctx) {
+  const rows = db.listOrders(10);
+  if (!rows.length) {
+    return show(ctx, '🧾 Orders\n\nNo orders yet.', backKeyboard('adm:menu'));
+  }
+  const lines = rows.map((o) => {
+    const res = (o.result_text || '').replace(/\s+/g, ' ').slice(0, 80);
+    return `#${o.id} ${o.form_name || '(deleted form)'} — ${o.status}\n   user: ${o.user_telegram_id}${res ? `\n   ${res}` : ''}`;
+  });
+  await show(ctx, `🧾 Recent Orders\n\n${lines.join('\n\n')}`, backKeyboard('adm:menu'));
+}
+
+async function showUsers(ctx) {
+  const stats = db.getStats();
+  const users = db.listUsers(10);
+  const lines = users.map((u) =>
+    `${u.blocked ? '🚫' : '•'} ${u.telegram_id}${u.username ? ` @${u.username}` : ''}${u.phone ? ` — ${u.phone}` : ''} — ${u.points || 0} pts`);
+  const buttons = users.map((u) => [
+    Markup.button.callback(`${u.blocked ? '🚫' : '👤'} ${u.first_name || u.username || u.telegram_id} (${u.points || 0} pts)`, `adm:user:${u.telegram_id}`),
+  ]);
+  buttons.push([Markup.button.callback('⬅️ Menu', 'adm:menu')]);
+  await show(ctx, `👥 Users (total: ${stats.totalUsers})\n\nTap a user to manage points / block.\n\n${lines.join('\n') || 'No users yet.'}`, Markup.inlineKeyboard(buttons));
+}
+
+// User detail (2026-12-10): points (credits) + block/unblock, all from the
+// admin panel. Add/remove points and block/unblock take effect immediately.
+async function showUserDetail(ctx, telegramId) {
+  const u = db.getUser(telegramId);
+  if (!u) return showUsers(ctx);
+  const name = u.first_name || u.username || `User ${u.telegram_id}`;
+  const text =
+    `👤 ${name}\n\n` +
+    `Telegram ID: ${u.telegram_id}\n` +
+    `Username: ${u.username ? '@' + u.username : '—'}\n` +
+    `Phone: ${u.phone || '—'}\n` +
+    `Points (credits): ${u.points || 0}\n` +
+    `Referrals: ${u.referrals_count || 0} (earned ${(u.referrals_count || 0) * 5} pts)\n` +
+    `Referred by: ${u.referred_by || '—'}\n` +
+    `Gate passed: ${u.gate_passed ? '✅' : '❌'}\n` +
+    `Status: ${u.blocked ? '🚫 BLOCKED' : '✅ Active'}`;
+  await show(ctx, text, Markup.inlineKeyboard([
+    [Markup.button.callback('➕ Add Points', `adm:useraddpts:${u.telegram_id}`),
+     Markup.button.callback('➖ Remove Points', `adm:userrempts:${u.telegram_id}`)],
+    [Markup.button.callback(u.blocked ? '✅ Unblock' : '🚫 Block', `adm:usertogblock:${u.telegram_id}`)],
+    [Markup.button.callback('⬅️ Users', 'adm:users')],
+  ]));
+}
+
+async function showNames(ctx) {
+  const n = db.countNames();
+  await show(ctx, `📛 Names Database\n\nTotal stored names: ${n}\nA random name from these is picked for each form.`, backKeyboard('adm:menu'));
+}
+
+const PACK_PHOTO_DIR = path.join(__dirname, '..', 'data', 'pack-photos');
+function listPackPhotos() {
+  try {
+    return fs.readdirSync(PACK_PHOTO_DIR).filter((f) => /\.(jpe?g|png)$/i.test(f));
+  } catch (_) { return []; }
+}
+
+async function showBatchCodes(ctx) {
+  const codes = db.getBatchCodes();
+  const lines = codes.map((c, i) => `${i + 1}. ${c}`).join('\n') || 'No batch codes.';
+  const buttons = codes.map((c, i) => [Markup.button.callback(`🗑 Remove ${c}`, `adm:batchdel:${i}`)]);
+  buttons.push([Markup.button.callback('➕ Add Batch Code', 'adm:batchadd')]);
+  buttons.push([Markup.button.callback('⬅️ Back', 'adm:menu')]);
+  await show(ctx, `🔖 Batch Codes (${codes.length})\n\nForms rotate through these pack codes:\n\n${lines}`, Markup.inlineKeyboard(buttons));
+}
+
+async function showPackPhoto(ctx) {
+  const photos = listPackPhotos();
+  await show(ctx,
+    `🖼 Pack Photo\n\nReal pack photos in rotation: ${photos.length}${photos.length ? '' : ' (placeholder is being used)'}\n\nTap "Add Photo" then send a real pack photo (pack in kitchen). It will rotate with the others. Keep it under 1 MB if possible.`,
+    Markup.inlineKeyboard([
+      [Markup.button.callback('➕ Add Photo', 'adm:packadd')],
+      ...(photos.length ? [[Markup.button.callback('🗑 Remove All Photos', 'adm:packclear')]] : []),
+      [Markup.button.callback('⬅️ Back', 'adm:menu')],
+    ]));
+}
+
+async function showKeys(ctx) {
+  const captcha = config.get('ARKOSE_CAPTCHA_KEY');
+  const proxy = config.get('ARKOSE_PROXY_KEY');
+  await show(ctx,
+    `🔑 Keys\n\n🎯 Arkose Captcha Key: ${config.mask(captcha)}\n🌐 Arkose Proxy Key: ${config.mask(proxy)}\n\nTap a button, then send the new key. It applies immediately — no restart needed.`,
+    Markup.inlineKeyboard([
+      [Markup.button.callback('🎯 Set Captcha Key', 'adm:keyset:ARKOSE_CAPTCHA_KEY')],
+      [Markup.button.callback('🌐 Set Proxy Key', 'adm:keyset:ARKOSE_PROXY_KEY')],
+      [Markup.button.callback('⬅️ Back', 'adm:menu')],
+    ]));
+}
+
+async function showStats(ctx) {
+  const s = db.getStats();
+  let poolSize = '?';
+  try {
+    const pool = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'proxy-pool.json'), 'utf8'));
+    poolSize = (pool.proxies || []).length;
+  } catch (_) {}
+  let tokenPool = '?';
+  try { tokenPool = require('../engine').getTokenPoolSize(); } catch (_) {}
+  const upH = Math.floor(process.uptime() / 3600);
+  const upM = Math.floor((process.uptime() % 3600) / 60);
+  const text = `📊 Stats\n\nForms: ${s.totalForms} (${s.activeForms} active)\nOrders: ${s.totalOrders} (✅ ${s.successOrders} success, ❌ ${s.failedOrders} failed, ⏳ ${s.pendingOrders} pending)\nSuccess rate: ${s.successRate}%\n🏆 Wins: ${s.totalWins}\n📅 Today: ${s.todayOrders} orders (✅ ${s.todaySuccess} success)\n🛣 Routes: proxy ${s.proxyRouteOrders} (✅ ${s.proxyRouteSuccess}), browser ${s.browserRouteOrders} (✅ ${s.browserRouteSuccess})\nUsers: ${s.totalUsers}\nNames: ${s.totalNames}\n\n🔴 Live: token pool ${tokenPool}, free proxy pool ${poolSize}, pack photos ${listPackPhotos().length}, batch codes ${db.getBatchCodes().length}, uptime ${upH}h ${upM}m`;
+  await show(ctx, text, backKeyboard('adm:menu'));
+}
+
+// Broadcast (2026-12-15): admin sends one message to every bot user.
+// Preview + confirm first; sends are throttled and blocked users are
+// skipped silently. Report sent/failed counts at the end.
+async function runBroadcast(ctx, message) {
+  const ids = db.listAllUserIds();
+  let sent = 0;
+  let failed = 0;
+  for (const id of ids) {
+    try {
+      await ctx.telegram.sendMessage(id, message);
+      sent++;
+    } catch (_) {
+      failed++;
+    }
+    // Stay well under Telegram's bulk-send limits.
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  await ctx.reply(`📢 Broadcast done.\n\n✅ Sent: ${sent}\n❌ Failed (blocked/inactive): ${failed}\n👥 Total users: ${ids.length}`, menuKeyboard());
+}
+
+function setupAdmin(bot) {
+  // Secret command — non-admin senders are ignored silently (no reply, so
+  // the command stays secret). Also clears any half-finished admin flow.
+  bot.command(ADMIN_COMMAND, async (ctx) => {
+    if (!isAdmin(ctx)) return;
+    adminState.delete(ctx.from.id);
+    await ctx.reply(adminMenuText(), menuKeyboard());
+  });
+
+  // All admin buttons — every handler re-checks the sender ID first.
+  // Non-admin callbacks get no reply at all (no answerCbQuery either).
+  bot.action(/^adm:(.+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return;
+    const arg = ctx.match[1];
+    await ctx.answerCbQuery().catch(() => {});
+    const [action, param] = arg.split(':');
+    try {
+      if (action === 'menu') { adminState.delete(ctx.from.id); return showMenu(ctx); }
+      if (action === 'forms') return showForms(ctx);
+      if (action === 'orders') return showOrders(ctx);
+      if (action === 'users') return showUsers(ctx);
+      if (action === 'names') return showNames(ctx);
+      if (action === 'stats') return showStats(ctx);
+      if (action === 'keys') return showKeys(ctx);
+      if (action === 'keyset') {
+        adminState.set(ctx.from.id, { step: 'keyset', keyName: param });
+        return show(ctx, `🔑 Send the new ${param === 'ARKOSE_PROXY_KEY' ? 'Arkose Proxy' : 'Arkose Captcha'} key:`, Markup.inlineKeyboard([
+          [Markup.button.callback('❌ Cancel', 'adm:keys')],
+        ]));
+      }
+      if (action === 'batchcodes') return showBatchCodes(ctx);
+      if (action === 'batchadd') {
+        adminState.set(ctx.from.id, { step: 'batchadd' });
+        return show(ctx, '➕ Add Batch Code\n\nSend the batch code from a real pack (letters/numbers, max 20 chars):', Markup.inlineKeyboard([
+          [Markup.button.callback('❌ Cancel', 'adm:batchcodes')],
+        ]));
+      }
+      if (action === 'batchdel') {
+        const codes = db.getBatchCodes();
+        const idx = Number(param);
+        if (codes.length <= 1) {
+          return show(ctx, '⚠️ At least one batch code must remain. Add a new one first, then remove this.', backKeyboard('adm:batchcodes'));
+        }
+        if (idx >= 0 && idx < codes.length) {
+          codes.splice(idx, 1);
+          db.setBatchCodes(codes);
+        }
+        return showBatchCodes(ctx);
+      }
+      if (action === 'packphoto') return showPackPhoto(ctx);
+      if (action === 'packadd') {
+        adminState.set(ctx.from.id, { step: 'packphoto' });
+        return show(ctx, '🖼 Send the pack photo now (as a photo, not a file):', Markup.inlineKeyboard([
+          [Markup.button.callback('❌ Cancel', 'adm:packphoto')],
+        ]));
+      }
+      if (action === 'packclear') {
+        for (const f of listPackPhotos()) {
+          try { fs.unlinkSync(path.join(PACK_PHOTO_DIR, f)); } catch (_) {}
+        }
+        return showPackPhoto(ctx);
+      }
+      if (action === 'broadcast') {
+        adminState.set(ctx.from.id, { step: 'broadcast' });
+        return show(ctx, '📢 Broadcast\n\nSend the message to send to ALL bot users:', Markup.inlineKeyboard([
+          [Markup.button.callback('❌ Cancel', 'adm:cancel')],
+        ]));
+      }
+      if (action === 'broadcastok') {
+        const st = adminState.get(ctx.from.id);
+        if (!st || st.step !== 'broadcast_confirm' || !st.message) return showMenu(ctx);
+        const message = st.message;
+        adminState.delete(ctx.from.id);
+        await show(ctx, '📢 Sending broadcast...', backKeyboard('adm:menu'));
+        return runBroadcast(ctx, message);
+      }
+      if (action === 'cancel') { adminState.delete(ctx.from.id); return showMenu(ctx); }
+      if (action === 'form') return showFormDetail(ctx, Number(param));
+      if (action === 'formtog') {
+        const f = db.getForm(Number(param));
+        if (!f) return showForms(ctx);
+        db.updateForm(f.id, { active: f.active ? 0 : 1 });
+        return showFormDetail(ctx, f.id);
+      }
+      if (action === 'formdel') {
+        const f = db.getForm(Number(param));
+        if (!f) return showForms(ctx);
+        return show(ctx, `🗑 Delete this form?\n\n#${f.id} ${f.name}\n${f.form_url}`, Markup.inlineKeyboard([
+          [Markup.button.callback('✅ Haan, delete karo', `adm:formdelok:${f.id}`)],
+          [Markup.button.callback('❌ Nahi', `adm:form:${f.id}`)],
+        ]));
+      }
+      if (action === 'formdelok') {
+        db.deleteForm(Number(param));
+        return showForms(ctx);
+      }
+      if (action === 'formadd') {
+        adminState.set(ctx.from.id, { step: 'name' });
+        return show(ctx, '➕ Add Form\n\nSend the form name:', Markup.inlineKeyboard([
+          [Markup.button.callback('❌ Cancel', 'adm:cancel')],
+        ]));
+      }
+      // User management (2026-12-10): points (credits) + block/unblock.
+      if (action === 'user') return showUserDetail(ctx, Number(param));
+      if (action === 'useraddpts') {
+        adminState.set(ctx.from.id, { step: 'addpts', userId: Number(param) });
+        return show(ctx, `➕ Add Points\n\nHow many points to ADD to user ${param}? Send a number (e.g. 10):`, Markup.inlineKeyboard([
+          [Markup.button.callback('❌ Cancel', `adm:user:${param}`)],
+        ]));
+      }
+      if (action === 'userrempts') {
+        adminState.set(ctx.from.id, { step: 'rempts', userId: Number(param) });
+        return show(ctx, `➖ Remove Points\n\nHow many points to REMOVE from user ${param}? Send a number (e.g. 5):`, Markup.inlineKeyboard([
+          [Markup.button.callback('❌ Cancel', `adm:user:${param}`)],
+        ]));
+      }
+      if (action === 'usertogblock') {
+        const uid = Number(param);
+        const u = db.getUser(uid);
+        if (!u) return showUsers(ctx);
+        if (u.blocked) {
+          db.setBlocked(uid, 0, ADMIN_ID);
+          return show(ctx, `✅ User ${uid} unblocked. They can use the bot again.`, Markup.inlineKeyboard([
+            [Markup.button.callback('⬅️ Back to user', `adm:user:${uid}`)],
+            [Markup.button.callback('⬅️ Users', 'adm:users')],
+          ]));
+        }
+        return show(ctx, `🚫 Block user ${uid}${u.username ? ' (@' + u.username + ')' : ''}?\n\nThey will not be able to use the bot at all until unblocked.`, Markup.inlineKeyboard([
+          [Markup.button.callback('✅ Yes, block', `adm:userblockok:${uid}`)],
+          [Markup.button.callback('❌ No', `adm:user:${uid}`)],
+        ]));
+      }
+      if (action === 'userblockok') {
+        const uid = Number(param);
+        db.setBlocked(uid, 1, ADMIN_ID);
+        return show(ctx, `🚫 User ${uid} blocked. They cannot use the bot now.`, Markup.inlineKeyboard([
+          [Markup.button.callback('⬅️ Back to user', `adm:user:${uid}`)],
+          [Markup.button.callback('⬅️ Users', 'adm:users')],
+        ]));
+      }
+    } catch (e) {
+      await ctx.reply(`Admin error: ${(e && e.message) || e}`).catch(() => {});
+    }
+  });
+
+  // Pack photo upload (2026-12-15): admin sends a photo while in the
+  // packphoto step; saved to data/pack-photos/ for rotation.
+  bot.on('photo', async (ctx, next) => {
+    if (!isAdmin(ctx)) return next();
+    const st = adminState.get(ctx.from.id);
+    if (!st || st.step !== 'packphoto') return next();
+    try {
+      const photos = ctx.message.photo || [];
+      // Pick a medium size (<= ~1000px) to stay under the proxy 1 MB limit.
+      const sorted = photos.slice().sort((a, b) => (a.width || 0) - (b.width || 0));
+      const pick = sorted.filter((p) => (p.width || 0) <= 1000).pop() || sorted[0];
+      const link = await ctx.telegram.getFileLink(pick.file_id);
+      const res = await fetch(link.href || String(link));
+      if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      fs.mkdirSync(PACK_PHOTO_DIR, { recursive: true });
+      const file = path.join(PACK_PHOTO_DIR, `pack-${Date.now()}.jpg`);
+      fs.writeFileSync(file, buf);
+      adminState.delete(ctx.from.id);
+      await ctx.reply(`✅ Pack photo saved (${Math.round(buf.length / 1024)} KB). Photos in rotation: ${listPackPhotos().length}.`);
+      return showPackPhoto(ctx);
+    } catch (e) {
+      adminState.delete(ctx.from.id);
+      await ctx.reply(`Photo save failed: ${(e && e.message) || e}`);
+    }
+  });
+
+  // Add-form conversation. This handler is registered BEFORE the OTP/phone
+  // text handler in index.js (setupAdmin is called first), so admin answers
+  // are consumed here and never mistaken for a phone number or OTP.
+  bot.on('text', async (ctx, next) => {
+    if (!isAdmin(ctx)) return next();
+    const st = adminState.get(ctx.from.id);
+    if (!st) return next();
+    const text = (ctx.message.text || '').trim();
+    try {
+      // Points (credits) add/remove (2026-12-10): admin sends a number.
+      if (st.step === 'addpts' || st.step === 'rempts') {
+        const n = parseInt(text, 10);
+        if (!Number.isFinite(n) || n <= 0 || n > 10000) {
+          await ctx.reply('Please send a valid number of points (1–10000):');
+          return;
+        }
+        const u = db.getUser(st.userId);
+        if (!u) { adminState.delete(ctx.from.id); await ctx.reply('User not found.'); return showUsers(ctx); }
+        db.addPoints(st.userId, st.step === 'addpts' ? n : -n);
+        adminState.delete(ctx.from.id);
+        const after = db.getUser(st.userId);
+        await ctx.reply(
+          `${st.step === 'addpts' ? '✅ Added' : '✅ Removed'} ${n} points ${st.step === 'addpts' ? 'to' : 'from'} user ${st.userId}.\nNew balance: ${after.points || 0} points.`,
+          Markup.inlineKeyboard([
+            [Markup.button.callback('⬅️ Back to user', `adm:user:${st.userId}`)],
+            [Markup.button.callback('⬅️ Users', 'adm:users')],
+          ])
+        );
+        return;
+      }
+      if (st.step === 'keyset') {
+        if (!text || text.length < 10) {
+          await ctx.reply('That key looks too short — send the full key:');
+          return;
+        }
+        config.set(st.keyName, text);
+        adminState.delete(ctx.from.id);
+        await ctx.reply(`✅ ${st.keyName} saved (${config.mask(text)}). It is live now — no restart needed.`);
+        return showKeys(ctx);
+      }
+      if (st.step === 'batchadd') {
+        const code = text.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (!code || code.length > 20) {
+          await ctx.reply('That code is not valid — letters/numbers only, max 20 chars. Send it again:');
+          return;
+        }
+        const codes = db.getBatchCodes();
+        if (codes.includes(code)) {
+          adminState.delete(ctx.from.id);
+          await ctx.reply(`ℹ️ ${code} is already in rotation (${codes.length} codes).`);
+          return showBatchCodes(ctx);
+        }
+        codes.push(code);
+        db.setBatchCodes(codes);
+        adminState.delete(ctx.from.id);
+        await ctx.reply(`✅ Batch code added: ${code}\nNow rotating ${codes.length} codes.`);
+        return showBatchCodes(ctx);
+      }
+      if (st.step === 'broadcast') {
+        if (!text) {
+          await ctx.reply('Message is empty — send the broadcast message:');
+          return;
+        }
+        st.message = text;
+        st.step = 'broadcast_confirm';
+        const total = db.listAllUserIds().length;
+        await ctx.reply(
+          `📢 Broadcast preview (${total} users):\n\n${text}\n\nSend to everyone?`,
+          Markup.inlineKeyboard([
+            [Markup.button.callback('✅ Yes, send to all', 'adm:broadcastok')],
+            [Markup.button.callback('❌ Cancel', 'adm:cancel')],
+          ])
+        );
+        return;
+      }
+      if (st.step === 'name') {
+        if (!text || text.length > 100) {
+          await ctx.reply('Name is empty or too long — send it again:');
+          return;
+        }
+        st.name = text;
+        st.step = 'url';
+        await ctx.reply('Send the form URL (it must start with https://...):');
+        return;
+      }
+      if (st.step === 'url') {
+        if (!/^https?:\/\/.+/.test(text)) {
+          await ctx.reply('That does not look like a valid URL — send a URL starting with https://:');
+          return;
+        }
+        st.form_url = text;
+        st.step = 'otp_req';
+        await ctx.reply("Send the OTP Request endpoint URL (the URL that sends the OTP) — or type 'skip' if there is none:");
+        return;
+      }
+      if (st.step === 'otp_req') {
+        if (text && text.toLowerCase() !== 'skip') {
+          if (!/^https?:\/\/.+/.test(text)) {
+            await ctx.reply("That does not look like a valid URL — send the OTP Request URL or type 'skip':");
+            return;
+          }
+          st.otp_request_url = text;
+        }
+        st.step = 'otp_ver';
+        await ctx.reply("Send the OTP Verify endpoint URL (the URL that verifies the OTP) — or type 'skip' if there is none:");
+        return;
+      }
+      if (st.step === 'otp_ver') {
+        let otpVerifyUrl = null;
+        if (text && text.toLowerCase() !== 'skip') {
+          if (!/^https?:\/\/.+/.test(text)) {
+            await ctx.reply("That does not look like a valid URL — send the OTP Verify URL or type 'skip':");
+            return;
+          }
+          otpVerifyUrl = text;
+        }
+        const id = db.addForm({
+          name: st.name,
+          form_url: st.form_url,
+          otp_request_url: st.otp_request_url || null,
+          otp_verify_url: otpVerifyUrl,
+        });
+        adminState.delete(ctx.from.id);
+        await ctx.reply(
+          `✅ Form added!\n\n#${id} ${st.name}\n${st.form_url}` +
+          `${st.otp_request_url ? `\nOTP req: ${st.otp_request_url}` : ''}` +
+          `${otpVerifyUrl ? `\nOTP verify: ${otpVerifyUrl}` : ''}`,
+          menuKeyboard()
+        );
+        return;
+      }
+    } catch (e) {
+      adminState.delete(ctx.from.id);
+      await ctx.reply(`Admin error: ${(e && e.message) || e}`).catch(() => {});
+    }
+  });
+}
+
+module.exports = { setupAdmin, ADMIN_COMMAND };

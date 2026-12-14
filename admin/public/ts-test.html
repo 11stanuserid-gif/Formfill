@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Turnstile test</title>
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+</head>
+<body>
+  <h3>Turnstile widget test (sitekey 0x4AAAAAAGE1rl5Luu7yDEl0)</h3>
+  <div id="ts"></div>
+  <p id="out">waiting...</p>
+  <script>
+    function onloadTurnstileCallback() {
+      turnstile.render('#ts', {
+        sitekey: '0x4AAAAAAGE1rl5Luu7yDEl0',
+        callback: function (token) {
+          document.getElementById('out').textContent = 'TOKEN:' + token;
+          window.__tsToken = token;
+        },
+        'error-callback': function (e) {
+          document.getElementById('out').textContent = 'ERROR:' + e;
+        },
+        'expired-callback': function () {
+          document.getElementById('out').textContent = 'EXPIRED';
+        }
+      });
+    }
+    window.onloadTurnstileCallback = onloadTurnstileCallback;
+  </script>
+</body>
+</html>
