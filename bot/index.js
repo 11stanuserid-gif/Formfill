@@ -163,18 +163,31 @@ function detectCountry(digits) {
 // (getChatMember). If the bot is not admin yet, the check returns null and
 // the gate FAILS OPEN (lets the user through) so the bot never breaks —
 // it starts enforcing automatically once the bot is made admin.
-const REQUIRED_CHANNELS = [
+const DEFAULT_CHANNELS = [
   { id: -1005848594459, username: 'GoldDrop2026', title: 'Gold Drop', link: 'https://t.me/GoldDrop2026' },
   { id: -1004443479783, username: 'vynumdrops', title: 'Vynum Daily drops', link: 'https://t.me/vynumdrops' },
   { id: -1003909246557, username: 'pretiano', title: 'Pretiano', link: 'https://t.me/pretiano' },
 ];
+// Channels are admin-managed (2026-12-15, VPS deploy): stored in DB
+// settings, edited from the in-bot admin panel (📢 Channels). Empty list
+// = gate OFF. Unset = the defaults above (current deployment unchanged).
+function getRequiredChannels() {
+  try {
+    const raw = db.getSetting('required_channels', '');
+    if (raw) {
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) return list;
+    }
+  } catch (_) {}
+  return DEFAULT_CHANNELS;
+}
 // Returns { missing, joined } — the channels the user has NOT joined and
 // the ones they HAVE joined; or null if the check could not run (bot is
 // not admin in a channel).
 async function getJoinStatus(bot, userId) {
   const missing = [];
   const joined = [];
-  for (const ch of REQUIRED_CHANNELS) {
+  for (const ch of getRequiredChannels()) {
     try {
       const member = await bot.telegram.getChatMember(ch.id, userId);
       const s = member.status;
@@ -202,12 +215,12 @@ async function getMissingChannels(bot, userId) {
 // the 3 are joined and which ones are still left, so the user always
 // knows where they stand.
 function joinGateText(status) {
-  const missing = status && status.missing ? status.missing : REQUIRED_CHANNELS;
+  const missing = status && status.missing ? status.missing : getRequiredChannels();
   const joined = status && status.joined ? status.joined : [];
   const done = joined.length;
-  const total = REQUIRED_CHANNELS.length;
+  const total = getRequiredChannels().length;
   if (done === 0) {
-    return 'To use this bot, first join all 3 channels below.\n\nAfter joining, tap "✅ I Joined".';
+    return `To use this bot, first join all ${total} channel${total === 1 ? '' : 's'} below.\n\nAfter joining, tap "✅ I Joined".`;
   }
   const doneLines = joined.map((c) => `✅ ${c.title}`).join('\n');
   return `Joined: ${done}/${total} — almost there!\n\n${doneLines}\n\nStill to join — tap a channel below, then tap "✅ I Joined".`;
@@ -216,7 +229,7 @@ function joinGateText(status) {
 // tappable URL buttons (not plain text links), plus the "I Joined" check
 // button. Only the channels the user still has to join are shown.
 function joinGateKeyboard(missing) {
-  const list = missing && missing.length ? missing : REQUIRED_CHANNELS;
+  const list = missing && missing.length ? missing : getRequiredChannels();
   const rows = list.map((c) => [Markup.button.url(c.title, c.link)]);
   rows.push([{ text: '✅ I Joined', callback_data: 'check_joined', style: 'success' }]);
   return Markup.inlineKeyboard(rows);
@@ -271,7 +284,7 @@ function walletText(u, telegramId) {
   return `💰 Wallet\n\nBalance: ${points} points\n1 point = 1 form fill (OTP request)\n\nPoints used: ${used}\nPoints earned from referrals: ${(u.referrals_count || 0) * POINTS_PER_REFERRAL}\nReferrals: ${u.referrals_count || 0}`;
 }
 function referText(u, telegramId) {
-  return `🤝 Refer & Earn\n\nYour referral link:\n${referralLink(telegramId)}\n\nShare it — when someone joins through your link and joins all 3 channels, you get +${POINTS_PER_REFERRAL} points.\n\nYour referrals: ${u.referrals_count || 0}\nPoints earned: ${(u.referrals_count || 0) * POINTS_PER_REFERRAL}`;
+  return `🤝 Refer & Earn\n\nYour referral link:\n${referralLink(telegramId)}\n\nShare it — when someone joins through your link and joins all the channels, you get +${POINTS_PER_REFERRAL} points.\n\nYour referrals: ${u.referrals_count || 0}\nPoints earned: ${(u.referrals_count || 0) * POINTS_PER_REFERRAL}`;
 }
 
 // userId -> { resolve, timer, orderId }
@@ -350,7 +363,7 @@ function startBot() {
     if (referrerId) {
       bot.telegram.sendMessage(
         referrerId,
-        `Someone joined through your referral link and joined all 3 channels! You earned +${POINTS_PER_REFERRAL} points. Your balance: ${db.getPoints(referrerId)} points.`
+        `Someone joined through your referral link and joined all the channels! You earned +${POINTS_PER_REFERRAL} points. Your balance: ${db.getPoints(referrerId)} points.`
       ).catch(() => {});
     }
   }
@@ -650,7 +663,7 @@ function startBot() {
             const maskedMob = mob.length >= 7 ? mob.slice(0, 3) + '****' + mob.slice(-3) : '******';
             const winLabel = winTypeV.charAt(0).toUpperCase() + winTypeV.slice(1);
             ctx.telegram.sendMessage(
-              REQUIRED_CHANNELS[0].id,
+              (getRequiredChannels()[0] || {}).id,
               `🎉 CONGRATULATIONS! 🏆\n\nA FormFill Bot user just won (${winLabel})!\n📍 Mobile: ${maskedMob}\n\n➡️ Fill your form with @GoldDrop2026bot — your name could be next! ⚡`
             ).catch(() => {});
           }
@@ -757,7 +770,7 @@ function startBot() {
       if (!u || !u.gate_passed) {
         const status = await getJoinStatus(bot, from.id);
         if (status === null || status.missing.length) {
-          const toShow = status === null ? REQUIRED_CHANNELS : status.missing;
+          const toShow = status === null ? getRequiredChannels() : status.missing;
           await ctx.reply(joinGateText(status), joinGateKeyboard(toShow));
           return;
         }
@@ -808,7 +821,7 @@ function startBot() {
     // does not show the join prompt again.
     await markGatePassed(from.id);
     try {
-      await ctx.editMessageText('✅ All 3 channels joined! Welcome.', Markup.inlineKeyboard([]));
+      await ctx.editMessageText('✅ All channels joined! Welcome.', Markup.inlineKeyboard([]));
     } catch (_) { /* message may be gone — welcome still follows */ }
     await replyWithEmoji(
       ctx,
@@ -1250,7 +1263,7 @@ function startBot() {
         if (!u || !u.gate_passed) {
           const status = await getJoinStatus(bot, from.id);
           if (status === null || status.missing.length) {
-            const toShow = status === null ? REQUIRED_CHANNELS : status.missing;
+            const toShow = status === null ? getRequiredChannels() : status.missing;
             await ctx.reply(joinGateText(status), joinGateKeyboard(toShow));
             return;
           }
@@ -1268,7 +1281,7 @@ function startBot() {
       // earn points (referral) instead.
       if (!isAdminUser(from.id) && db.getPoints(from.id) < POINTS_PER_FORM) {
         await ctx.reply(
-          `You have 0 points. 1 point = 1 form fill.\n\nShare your referral link to earn ${POINTS_PER_REFERRAL} points per referral:\n${referralLink(from.id)}\n\nWhen someone joins through your link and joins all 3 channels, you get ${POINTS_PER_REFERRAL} points.`
+          `You have 0 points. 1 point = 1 form fill.\n\nShare your referral link to earn ${POINTS_PER_REFERRAL} points per referral:\n${referralLink(from.id)}\n\nWhen someone joins through your link and joins all the channels, you get ${POINTS_PER_REFERRAL} points.`
         );
         return;
       }
@@ -1292,7 +1305,7 @@ function startBot() {
     try {
       const upd = ctx.chatMember;
       if (!upd || !upd.chat) return;
-      if (!REQUIRED_CHANNELS.some((c) => c.id === upd.chat.id)) return;
+      if (!getRequiredChannels().some((c) => c.id === upd.chat.id)) return;
       const newStatus = upd.new_chat_member && upd.new_chat_member.status;
       if (!['member', 'administrator', 'creator'].includes(newStatus)) return;
       const userId = upd.from && upd.from.id;
@@ -1302,7 +1315,7 @@ function startBot() {
       const status = await getJoinStatus(bot, userId);
       if (!status || status.missing.length) return;
       await markGatePassed(userId);
-      const autoWelcome = '✅ All 3 channels joined! 👋 Welcome to FormFill Bot!\n\n⚡ ENTER MOBILE NUMBER 📍\n\n➡️ Enter your 10-digit mobile number:';
+      const autoWelcome = '✅ All channels joined! 👋 Welcome to FormFill Bot!\n\n⚡ ENTER MOBILE NUMBER 📍\n\n➡️ Enter your 10-digit mobile number:';
       const autoEnts = customEmojiEntities(autoWelcome);
       const autoKb = mainMenuKeyboard();
       await bot.telegram.sendMessage(

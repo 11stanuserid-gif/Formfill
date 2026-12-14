@@ -35,6 +35,7 @@ function menuKeyboard() {
     [Markup.button.callback('🔖 Batch Codes', 'adm:batchcodes')],
     [Markup.button.callback('🖼 Pack Photo', 'adm:packphoto')],
     [Markup.button.callback('🔑 Keys', 'adm:keys')],
+    [Markup.button.callback('📣 Channels', 'adm:channels')],
   ]);
 }
 
@@ -171,6 +172,48 @@ async function showPackPhoto(ctx) {
     ]));
 }
 
+// Channel-join gate management (2026-12-15, VPS deploy): admin adds/
+// removes required channels from the panel. Empty list = gate OFF.
+// Stored in DB settings 'required_channels'; bot/index.js reads it live.
+const DEFAULT_CHANNELS = [
+  { id: -1005848594459, username: 'GoldDrop2026', title: 'Gold Drop', link: 'https://t.me/GoldDrop2026' },
+  { id: -1004443479783, username: 'vynumdrops', title: 'Vynum Daily drops', link: 'https://t.me/vynumdrops' },
+  { id: -1003909246557, username: 'pretiano', title: 'Pretiano', link: 'https://t.me/pretiano' },
+];
+function getChannels() {
+  try {
+    const raw = db.getSetting('required_channels', '');
+    if (raw) {
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) return list;
+    }
+  } catch (_) {}
+  return DEFAULT_CHANNELS.slice();
+}
+function saveChannels(list) {
+  db.setSetting('required_channels', JSON.stringify(list));
+}
+async function showChannels(ctx) {
+  const list = getChannels();
+  const lines = [
+    '📣 Channels (join gate)',
+    '',
+    list.length
+      ? `New users must join these ${list.length} channel(s) first:\n` +
+        list.map((c, i) => `${i + 1}. ${c.title} (@${c.username})`).join('\n')
+      : 'Gate is OFF — no channels required. New users get direct access.',
+    '',
+    '📌 FOR VERIFICATION: Add this bot to your channel and make it ADMIN.',
+    'Without admin, the bot cannot verify who joined — users will enter without joining.',
+  ];
+  const rows = list.map((c) => [
+    Markup.button.callback(`🗑 Remove @${c.username}`, `adm:channelremove:${c.username}`),
+  ]);
+  rows.push([Markup.button.callback('➕ Add Channel', 'adm:channeladd')]);
+  rows.push([Markup.button.callback('⬅️ Back', 'adm:menu')]);
+  await show(ctx, lines.join('\n'), Markup.inlineKeyboard(rows));
+}
+
 async function showKeys(ctx) {
   const captcha = config.get('ARKOSE_CAPTCHA_KEY');
   const proxy = config.get('ARKOSE_PROXY_KEY');
@@ -248,6 +291,18 @@ function setupAdmin(bot) {
       if (action === 'names') return showNames(ctx);
       if (action === 'stats') return showStats(ctx);
       if (action === 'keys') return showKeys(ctx);
+      if (action === 'channels') return showChannels(ctx);
+      if (action === 'channeladd') {
+        adminState.set(ctx.from.id, { step: 'channeladd' });
+        return show(ctx, '📣 Send the channel username or link (e.g. @mychannel or https://t.me/mychannel).\n\n📌 FOR VERIFICATION: First add this bot to your channel and make it ADMIN, then add the channel here.', Markup.inlineKeyboard([
+          [Markup.button.callback('❌ Cancel', 'adm:channels')],
+        ]));
+      }
+      if (action === 'channelremove') {
+        const list = getChannels().filter((c) => c.username !== param);
+        saveChannels(list);
+        return showChannels(ctx);
+      }
       if (action === 'resultimagetoggle') {
         const now = config.get('RESULT_IMAGE') !== '0';
         config.set('RESULT_IMAGE', now ? '0' : '1');
@@ -435,6 +490,46 @@ function setupAdmin(bot) {
           ])
         );
         return;
+      }
+      if (st.step === 'channeladd') {
+        const m = text.match(/(?:t\.me\/|@)([A-Za-z0-9_]{4,})/);
+        const username = m ? m[1] : text.replace(/^@/, '').trim();
+        if (!/^[A-Za-z0-9_]{4,}$/.test(username)) {
+          await ctx.reply('Sahi username bhejo, jaise @mychannel:');
+          return;
+        }
+        let chat;
+        try {
+          chat = await bot.telegram.getChat('@' + username);
+        } catch (e) {
+          await ctx.reply(`❌ Channel nahi mila (@${username}). Username check karo — channel public hona chahiye.`);
+          return;
+        }
+        // Bot admin hai ya nahi — join check ke liye zaroori
+        let botIsAdmin = false;
+        try {
+          const me = await bot.telegram.getMe();
+          const member = await bot.telegram.getChatMember(chat.id, me.id);
+          botIsAdmin = ['administrator', 'creator'].includes(member.status);
+        } catch (_) {}
+        const list = getChannels();
+        if (list.some((c) => c.username.toLowerCase() === username.toLowerCase())) {
+          adminState.delete(ctx.from.id);
+          await ctx.reply(`ℹ️ @${username} pehle se list me hai.`);
+          return showChannels(ctx);
+        }
+        list.push({
+          id: chat.id,
+          username: chat.username || username,
+          title: chat.title || username,
+          link: 'https://t.me/' + (chat.username || username),
+        });
+        saveChannels(list);
+        adminState.delete(ctx.from.id);
+        await ctx.reply(botIsAdmin
+          ? `✅ Channel added: ${chat.title} (@${username}). Bot admin hai — gate live hai.`
+          : `⚠️ Channel added: ${chat.title} (@${username}), lekin bot wahan ADMIN nahi hai. Bot ko admin banao, warna join check kaam nahi karega aur users bina join kiye andar aa jayenge.`);
+        return showChannels(ctx);
       }
       if (st.step === 'keyset') {
         if (!text || text.length < 8) {
