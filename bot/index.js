@@ -370,6 +370,18 @@ function startBot() {
 
   // In-bot admin panel (secret command, admin Telegram ID only). Called
   // first so its text handler runs before the OTP/phone text handler below.
+  // User Panel ON/OFF gate — setupAdmin se PEHLE lagaya hai lekin admin
+  // khud hamesha pass hota hai, isliye admin panel kabhi band nahi hota.
+  bot.use(async (ctx, next) => {
+    try {
+      if (config.get('USER_PANEL') === '0' && ctx.from && !isAdminUser(ctx.from.id)) {
+        if (ctx.callbackQuery) await ctx.answerCbQuery('Bot is under maintenance.').catch(() => {});
+        else if (ctx.message) await ctx.reply('🔧 Bot is under maintenance. Please try again later.').catch(() => {});
+        return;
+      }
+    } catch (_) {}
+    return next();
+  });
   setupAdmin(bot);
 
   // SINGLE-FORM mode: no form list. The bot fills the one active form.

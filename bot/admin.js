@@ -47,6 +47,7 @@ function menuKeyboard() {
     [cbtn('🔑 Keys', 'adm:keys')],
     [cbtn('📣 Channels', 'adm:channels')],
     [cbtn(config.get('CHROMIUM_DISABLED') === '1' ? '🚫 Browser: OFF' : '🌐 Browser: ON', 'adm:chromiumtoggle:menu')],
+    [cbtn(config.get('USER_PANEL') === '0' ? '🔴 User Panel: OFF' : '🟢 User Panel: ON', 'adm:userpaneltoggle')],
   ]);
 }
 
@@ -318,6 +319,11 @@ function setupAdmin(bot) {
         const now = config.get('RESULT_IMAGE') !== '0';
         config.set('RESULT_IMAGE', now ? '0' : '1');
         return showKeys(ctx);
+      }
+      if (action === 'userpaneltoggle') {
+        const nowOff = config.get('USER_PANEL') === '0';
+        config.set('USER_PANEL', nowOff ? '1' : '0');
+        return showMenu(ctx);
       }
       if (action === 'chromiumtoggle') {
         const now = config.get('CHROMIUM_DISABLED') === '1';
