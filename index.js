@@ -56,7 +56,10 @@ try {
   if (!cfg.get('BROWSER_MODE')) {
     let userCount = 0;
     try { userCount = db.getDb().prepare('SELECT COUNT(*) AS c FROM users').get().c; } catch (_) {}
-    const freshInstall = Boolean(db.getSetting('config:BOT_TOKEN', '')) && userCount === 0;
+    // Fresh = abhi tak koi user nahi aur .env me purana token nahi.
+    // (Pehle DB token manga tha, lekin pehle boot par setup se pehle
+    // token hota hi nahi, isliye fresh install galti se Local ho jata tha.)
+    const freshInstall = userCount === 0 && !process.env.BOT_TOKEN;
     if (cfg.get('CHROMIUM_URL')) {
       cfg.set('BROWSER_MODE', 'api');
       console.log('[main] browser mode: API (Chromium URL pehle se set hai)');
