@@ -11,6 +11,9 @@
 // User site chunta hai, bot recorded flow andha dohraata hai, bana hua
 // account (username/email/password) user ko milta hai. 1 point success
 // par kat-ta hai, admin exempt, license niyam dono mode par.
+// Teen tareeke: 👤 Ek Account (auto), 📦 Bulk Account (kai, manager
+// tag + list/file), ✍️ Manual Account (details user deta hai, bot
+// ek-ek karke poochhta hai — email/OTP bhi user ka, 2026-12-17).
 const { Markup } = require('telegraf');
 const fs = require('fs');
 const os = require('os');
@@ -39,6 +42,10 @@ const bulkInput = new Map();
 // userId -> { stop } — chal raha bulk job (rokne ke liye)
 const bulkJobs = new Map();
 const MAX_BULK = 50;
+// userId -> { step, siteId } — manual account ka manager-tag sawal
+const manualInput = new Map();
+// userId -> { stop } — chal raha manual run (rokne ke liye)
+const manualJobs = new Map();
 
 function cbtn(text, data) {
   const t = String(text);
@@ -134,8 +141,9 @@ function setupCreate(bot, deps) {
     };
   }
 
-  async function runAndReport(ctx, site, mode) {
+  async function runAndReport(ctx, site, mode, opts = {}) {
     const userId = ctx.from.id;
+    const manual = mode === 'manual';
     if (activeCreateUsers.has(userId)) {
       await ctx.reply('Ek account pehle se ban raha hai — uska result aane do, phir dobara try karo.', mainMenuKeyboard());
       return null;
@@ -146,13 +154,23 @@ function setupCreate(bot, deps) {
     }
     activeCreateUsers.add(userId);
     runningCreates++;
-    const runId = mode === 'replay' ? createSites.startRun(site.id, userId) : null;
+    const runId = mode === 'setup' ? null
+      : createSites.startRun(site.id, userId, {
+        manager: opts.manager || null,
+        mode: manual ? 'manual' : 'single',
+      });
+    const manualJob = manual ? { stop: false } : null;
+    if (manualJob) manualJobs.set(userId, manualJob);
+    const stopKb = manual
+      ? Markup.inlineKeyboard([[cbtn('🛑 Manual Roko', 'cr:manualstop')]])
+      : undefined;
     try {
       const result = await runCreate({
         site, mode,
         ask: makeAsk(ctx),
         askButton: makeAskButton(ctx),
-        progress: makeProgress(ctx),
+        progress: makeProgress(ctx, stopKb),
+        shouldStop: manualJob ? () => manualJob.stop : undefined,
       });
       const acc = result.account || {};
       if (mode === 'setup') {
@@ -182,15 +200,17 @@ function setupCreate(bot, deps) {
         });
         const balance = isAdminUser(userId) ? 'Unlimited' : String(db.getPoints(userId));
         await ctx.reply(
-          `✅ Account ban gaya!\n\n${accountText(site, acc)}\n🪙 Points left: ${balance}\n\n` +
-          `Password sambhal kar rakho — ye dobara nahi dikhega.`,
+          `✅ Account ban gaya!${manual ? ' (✍️ Manual)' : ''}\n\n${accountText(site, acc)}\n🪙 Points left: ${balance}\n\n` +
+          (manual
+            ? `Password tumne khud diya tha, isliye yahan nahi dikha raha — sambhal kar rakho.`
+            : `Password sambhal kar rakho — ye dobara nahi dikhega.`),
           mainMenuKeyboard());
         // Admin ko hisaab ki khabar (khud admin ne banaya ho to nahi)
         if (!isAdminUser(userId)) {
           const u = db.getUser(userId);
           ctx.telegram.sendMessage(
             config.adminId(),
-            `🆕 Auto Create: ${u && u.first_name ? u.first_name : 'User'}${u && u.username ? ' @' + u.username : ''} (${userId}) ne "${site.name}" par account banaya${acc.username ? ` — @${acc.username}` : ''}${acc.email ? ` (${acc.email})` : ''}.`
+            `${manual ? '✍️ Manual Create' : '🆕 Auto Create'}: ${u && u.first_name ? u.first_name : 'User'}${u && u.username ? ' @' + u.username : ''} (${userId}) ne "${site.name}" par account banaya${acc.username ? ` — @${acc.username}` : ''}${acc.email ? ` (${acc.email})` : ''}${opts.manager ? ` | 👥 ${opts.manager}` : ''}.`
           ).catch(() => {});
         }
       } else {
@@ -210,6 +230,7 @@ function setupCreate(bot, deps) {
       return null;
     } finally {
       activeCreateUsers.delete(userId);
+      manualJobs.delete(userId);
       runningCreates = Math.max(0, runningCreates - 1);
     }
   }
@@ -224,7 +245,8 @@ function setupCreate(bot, deps) {
   }
 
   // --- User: Auto Create button ---------------------------------------
-  // Ek account ya BULK (kai account, manager tag ke saath — 2026-12-17).
+  // Ek account (auto), BULK (kai account, manager tag ke saath) ya
+  // MANUAL (details user deta hai, bot poochhta hai — 2026-12-17).
   async function canCreate(ctx, needPoints = 1) {
     const from = ctx.from || {};
     db.upsertUser({ telegram_id: from.id, username: from.username, first_name: from.first_name });
@@ -265,10 +287,12 @@ function setupCreate(bot, deps) {
     await ctx.reply(
       `🆕 "${site.name}" par account banana hai.\n\n` +
       `👤 Ek Account — ek account banega, 1 point katega.\n` +
-      `📦 Bulk Account — ek saath kai account (5/10/20/50), manager ke naam ke saath, aakhir me poori list + file milegi. Har safal account par 1 point katega, fail par nahi.`,
+      `📦 Bulk Account — ek saath kai account (5/10/20/50), manager ke naam ke saath, aakhir me poori list + file milegi. Har safal account par 1 point katega, fail par nahi.\n` +
+      `✍️ Manual Account — bot ek-ek karke tumse email aur details poochhega, tum jo doge wahi bharega. OTP bhi tumse poochhega. 1 point safal hone par katega.`,
       Markup.inlineKeyboard([
         [cbtn('👤 Ek Account Banao', `cr:single:${site.id}`)],
         [cbtn('📦 Bulk Account Banao', `cr:bulk:${site.id}`)],
+        [cbtn('✍️ Manual Account Banao', `cr:manual:${site.id}`)],
         [cbtn('❌ Cancel', 'cr:cancel')],
       ]));
   }
@@ -298,7 +322,48 @@ function setupCreate(bot, deps) {
   bot.action('cr:cancel', async (ctx) => {
     await ctx.answerCbQuery().catch(() => {});
     bulkInput.delete(ctx.from.id);
+    manualInput.delete(ctx.from.id);
     await ctx.reply('❌ Cancel kar diya.', mainMenuKeyboard());
+  });
+
+  // --- Manual ----------------------------------------------------------
+  bot.action(/^cr:manual:(\d+)$/, async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const site = createSites.getSite(Number(ctx.match[1]));
+    if (!site || !site.active || !site.ready) {
+      await ctx.reply('Ye site abhi taiyaar nahi hai.', mainMenuKeyboard());
+      return;
+    }
+    if (!(await canCreate(ctx, 1))) return;
+    if (bulkJobs.has(ctx.from.id) || activeCreateUsers.has(ctx.from.id)) {
+      await ctx.reply('Ek run pehle se chal raha hai — uska result aane do.', mainMenuKeyboard());
+      return;
+    }
+    manualInput.set(ctx.from.id, { step: 'manager', siteId: site.id });
+    await ctx.reply(
+      `✍️ Manual Account — "${site.name}"\n\n` +
+      `Bot page dekh kar ek-ek karke tumse email aur details poochhega, tum jo doge wahi bharega.\n\n` +
+      `👥 Manager ka naam/tag bhejo — kis manager ke liye ye account ban raha hai?\n` +
+      `(Hisaab me yahi naam dikhega. Manager nahi hai to "skip" bhejo.)`,
+      Markup.inlineKeyboard([[cbtn('❌ Cancel', 'cr:cancel')]]));
+  });
+
+  bot.action('cr:manualstop', async (ctx) => {
+    await ctx.answerCbQuery('Rok raha hoon...').catch(() => {});
+    const job = manualJobs.get(ctx.from.id);
+    if (job) {
+      job.stop = true;
+      // Sawal ka intezaar ho raha ho to use bhi chhodo, run turant rukega.
+      const w = waiters.get(ctx.from.id);
+      if (w) {
+        waiters.delete(ctx.from.id);
+        clearTimeout(w.timer);
+        w.resolve(null);
+      }
+      await ctx.reply('🛑 Manual run rok diya — point nahi kata.');
+    } else {
+      await ctx.reply('Koi manual run nahi chal raha.');
+    }
   });
 
   bot.action(/^cr:site:(\d+)$/, async (ctx) => {
@@ -471,7 +536,7 @@ function setupCreate(bot, deps) {
           await showProgress(i - 1, '🪙 Points khatm ho gaye, bulk ruk gaya.');
           break;
         }
-        const runId = createSites.startRun(site.id, userId, { manager, bulkId });
+        const runId = createSites.startRun(site.id, userId, { manager, bulkId, mode: 'bulk' });
         let result = null;
         try {
           const baseAsk = makeAsk(ctx);
@@ -673,7 +738,7 @@ function setupCreate(bot, deps) {
     const lines = runs.map((r) =>
       `${r.status === 'success' ? '✅' : r.status === 'running' ? '⏳' : '❌'} #${r.id} ${r.site_name || '(site delete)'} — ` +
       `${r.tg_name || 'User'}${r.tg_username ? ' @' + r.tg_username : ''} (${r.user_telegram_id})\n` +
-      `   ${String(r.created_at).slice(0, 16)}${r.manager ? ` | 👥 ${r.manager}` : ''}${r.username ? ` | @${r.username}` : ''}${r.email ? ` | ${r.email}` : ''}`);
+      `   ${String(r.created_at).slice(0, 16)}${r.mode === 'manual' ? ' | ✍️ Manual' : r.mode === 'bulk' ? ' | 📦 Bulk' : ''}${r.manager ? ` | 👥 ${r.manager}` : ''}${r.username ? ` | @${r.username}` : ''}${r.email ? ` | ${r.email}` : ''}`);
     await show(ctx, `🧾 Hisaab — kisne kab account banaya (latest ${runs.length})\n\n${lines.join('\n\n')}`,
       Markup.inlineKeyboard([[cbtn('⬅️ Back', 'cradm:menu')]]));
   }
@@ -832,6 +897,28 @@ function setupCreate(bot, deps) {
         await ctx.reply(`Admin error: ${(e && e.message) || e}`).catch(() => {});
         return;
       }
+    }
+    // Manual setup ka jawab (manager naam/tag, phir run shuru)
+    const mst = manualInput.get(ctx.from.id);
+    if (mst && !waiters.has(ctx.from.id)) {
+      if (/^(🚀|💰|🎁|🤝|🏆|⚙️|🆕)/.test(text) || text === '/cancel') {
+        manualInput.delete(ctx.from.id);
+        if (text === '/cancel') { await ctx.reply('❌ Manual cancel kar diya.', mainMenuKeyboard()); return; }
+        return next();
+      }
+      manualInput.delete(ctx.from.id);
+      const site = createSites.getSite(mst.siteId);
+      if (!site || !site.active || !site.ready) {
+        await ctx.reply('Ye site ab taiyaar nahi hai.', mainMenuKeyboard());
+        return;
+      }
+      if (!(await canCreate(ctx, 1))) return;
+      const manager = /^skip$/i.test(text) ? null : text.slice(0, 40);
+      // Handler se alag chalao — manual run user ke jawabon par chalta
+      // hai, Telegram handler timeout (90s) use beech me na roke.
+      runAndReport(ctx, site, 'manual', { manager })
+        .catch((e) => console.log('[create] manual fail:', (e && e.message) || e));
+      return;
     }
     // Bulk setup ke jawab (count / manager naam)
     const bst = bulkInput.get(ctx.from.id);

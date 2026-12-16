@@ -40,6 +40,8 @@ function ensureTables() {
   const cols = db.getDb().prepare('PRAGMA table_info(create_runs)').all().map((c) => c.name);
   if (!cols.includes('manager')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN manager TEXT');
   if (!cols.includes('bulk_id')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN bulk_id TEXT');
+  // Manual creation (2026-12-17): run ka mode — single | bulk | manual.
+  if (!cols.includes('mode')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN mode TEXT');
 }
 
 // --- Mode toggles -------------------------------------------------------
@@ -121,10 +123,11 @@ function deleteSite(id) {
 function startRun(siteId, userId, opts = {}) {
   ensureTables();
   const r = db.getDb().prepare(
-    'INSERT INTO create_runs (site_id, user_telegram_id, manager, bulk_id) VALUES (?, ?, ?, ?)'
+    'INSERT INTO create_runs (site_id, user_telegram_id, manager, bulk_id, mode) VALUES (?, ?, ?, ?, ?)'
   ).run(siteId || null, userId,
     opts.manager ? String(opts.manager).slice(0, 60) : null,
-    opts.bulkId ? String(opts.bulkId).slice(0, 40) : null);
+    opts.bulkId ? String(opts.bulkId).slice(0, 40) : null,
+    opts.mode ? String(opts.mode).slice(0, 20) : null);
   return r.lastInsertRowid;
 }
 

@@ -165,6 +165,15 @@ Form Fill **ON**, Auto Create **OFF**.
   Admin ko **👥 Manager Report** (`/admin` → 🆕 Auto Create, website tab
   par bhi) me dikhta hai kis manager ko kul kitne account mile, kaunsi
   site par, aakhri kab.
+- **✍️ Manual Account** — Auto Create dabane par teesra option. Site
+  chuno, manager tag do (ya `skip`), phir bot saved flow ke hisaab se
+  ek-ek karke tumse **email aur details poochhega** (naam, username,
+  password, mobile, DOB — jo page mange), tum jo doge wahi bharega.
+  Email Email API se nahi lega, **OTP bhi tumse poochhega**. Galat
+  detail par site error de to bot saaf bata kar dobara mangega, run
+  barbaad nahi hoga. 1 point sirf safal hone par katega, password DB
+  me save nahi hota. Chal raha manual run 🛑 button se roka ja sakta
+  hai. Hisaab me ✍️ Manual tag ke saath entry hoti hai.
 
 ## Keys (.env)
 

@@ -898,6 +898,7 @@
         ' — ' + escapeHtml(r.tg_name || 'User') + (r.tg_username ? ' @' + escapeHtml(r.tg_username) : '') +
         ' (' + escapeHtml(r.user_telegram_id) + ')</div>' +
         '<div class="val">' + escapeHtml(String(r.created_at || '').slice(0, 16)) +
+        (r.mode === 'manual' ? ' | ✍️ Manual' : (r.mode === 'bulk' ? ' | 📦 Bulk' : '')) +
         (r.manager ? ' | 👥 ' + escapeHtml(r.manager) : '') +
         (r.username ? ' | @' + escapeHtml(r.username) : '') + (r.email ? ' | ' + escapeHtml(r.email) : '') +
         '</div></div></div>';

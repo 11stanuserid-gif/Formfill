@@ -11,6 +11,11 @@
 //            se khud leta hai, OTP/code bhi wahi se padhta hai. Sirf jo
 //            har baar naya chahiye (mobile, file, image grid) wahi
 //            user se mangta hai.
+//   manual — saved flow ke hisaab se bot ek-ek karke user se details
+//            poochhta hai (email/naam/username/password/mobile/DOB jo
+//            page mange), user jo de wahi bharta hai. Email Email API
+//            se NAHI leta, OTP bhi user se poochhta hai. Site galat
+//            detail par error de to saaf bata kar dobara mangta hai.
 //
 // Challenge handling Smart Bot wala: Verify tick, math auto, image grid
 // screenshot user se, asli captcha sirf Arkose API se (bot khud checkbox
@@ -222,8 +227,9 @@ function recordedSource(recordedStep, field) {
     recordedStep.fields.find((f) => f.kind === field.kind) || null;
 }
 
-async function runAttempt({ site, mode, ask, askButton, progress }) {
+async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) {
   const setup = mode === 'setup';
+  const manual = mode === 'manual';
   const recorded = (!setup && site.flow && Array.isArray(site.flow.steps)) ? site.flow.steps : [];
   let recIdx = 0;
   const steps = []; // setup me record hota hai
@@ -233,7 +239,13 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
   };
   identity.username = randomUsername(identity.name);
   identity.password = randomPassword();
-  const account = { name: identity.name.full, username: null, email: null, password: null };
+  // Manual me account ki details user deta hai — random naam result me
+  // kabhi na dikhe, password result/DB me kabhi na jaye (user ka apna hai).
+  const account = {
+    name: manual ? null : identity.name.full,
+    username: null, email: null, password: null,
+  };
+  const manualParts = { first: '', last: '', password: null };
   let askedAny = false;
   let context = null;
   let page = null;
@@ -243,9 +255,26 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     return ask(prompt, field, opts || {});
   };
 
+  // Manual: user se detail poochho, galat format ho to saaf bata kar
+  // dobara mango (zyada se zyada 3 try, phir jo diya wahi bharo — site
+  // error dega to engine dobara mangega). Cancel par null.
+  async function manualAsk(field, prompt, validate) {
+    let note = '';
+    for (let i = 1; i <= 3; i++) {
+      const v = await askWrap(note + prompt, field, {});
+      if (v === null || v === undefined || v === '') return v;
+      const val = String(v).trim();
+      const problem = validate ? validate(val) : null;
+      if (!problem) return val;
+      if (i === 3) return val;
+      note = `⚠️ ${problem}\nDobara bhejo:\n`;
+    }
+    return null;
+  }
+
   // Ek field ki value + source. Setup me admin se mangta hai (auto wali
   // cheezon par "auto" likhne se bot khud bana lega), replay me recorded
-  // source se khud banata hai.
+  // source se khud banata hai, manual me user jo de wahi bharta hai.
   async function resolveValue(field, info, rec) {
     const src = rec && rec.source;
     const setupAsk = async (prompt) => askWrap(
@@ -267,6 +296,17 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     if (['name', 'name_first', 'name_last'].includes(field.kind)) {
       const autoVal = field.kind === 'name_first' ? identity.name.first
         : field.kind === 'name_last' ? identity.name.last : identity.name.full;
+      if (manual) {
+        const v = await manualAsk(field, promptFor(field),
+          (val) => (val.length < 2 ? 'Naam bahut chhota lag raha hai.' : null));
+        if (v) {
+          if (field.kind === 'name_first') manualParts.first = v;
+          else if (field.kind === 'name_last') manualParts.last = v;
+          account.name = field.kind === 'name' ? v
+            : [manualParts.first, manualParts.last].filter(Boolean).join(' ') || v;
+        }
+        return { value: v, source: 'manual' };
+      }
       if (setup) {
         const v = await setupAsk(promptFor(field));
         if (v === null || v === undefined || v === '') return { value: v, source: 'auto_name' };
@@ -281,6 +321,16 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
         : field.kind === 'dob_month' ? String(d.month)
         : field.kind === 'dob_year' ? String(d.year)
         : formatDobForField(d, field);
+      if (manual) {
+        const v = await manualAsk(field, promptFor(field), (val) => {
+          if (field.kind === 'dob') {
+            return /^\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4}$/.test(val)
+              ? null : 'Date DD/MM/YYYY me bhejo, jaise 15/08/2000.';
+          }
+          return /^\d+$/.test(val) ? null : 'Sirf number bhejo.';
+        });
+        return { value: v, source: 'manual' };
+      }
       if (setup) {
         const v = await setupAsk(promptFor(field));
         if (v === null || v === undefined || v === '') return { value: v, source: 'auto_dob' };
@@ -290,6 +340,12 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     }
 
     if (field.kind === 'username') {
+      if (manual) {
+        const v = await manualAsk(field, promptFor(field),
+          (val) => (/\s/.test(val) ? 'Username me space nahi hona chahiye.' : null));
+        if (v) account.username = v;
+        return { value: v, source: 'manual' };
+      }
       if (setup) {
         const v = await setupAsk(promptFor(field));
         if (v === null || v === undefined || v === '') return { value: v, source: 'auto_username' };
@@ -302,6 +358,15 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     }
 
     if (field.kind === 'password') {
+      if (manual) {
+        const v = await manualAsk(field, promptFor(field),
+          (val) => (val.length < 6 ? 'Password kam se kam 6 character ka rakho.' : null));
+        // Password account/result/DB me kabhi nahi — user ne khud diya hai.
+        // (Confirm wala field aaye to wahi password dobara mangega site
+        // error dega to engine dobara poochh lega.)
+        if (v) manualParts.password = v;
+        return { value: v, source: 'manual' };
+      }
       if (setup) {
         const v = await setupAsk('🔑 Password bhejo:');
         if (v === null || v === undefined || v === '') return { value: v, source: 'auto_password' };
@@ -314,6 +379,16 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     }
 
     if (field.kind === 'email') {
+      if (manual) {
+        // Manual me email user apna dega — Email API se kabhi nahi.
+        // Wahi email dobara mange (confirm/error retry) to phir poochho,
+        // user chahe to wahi bhej dega.
+        const v = await manualAsk(field, promptFor(field),
+          (val) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)
+            ? null : 'Ye sahi email nahi lag raha — jaise naam@gmail.com bhejo.'));
+        if (v) { identity.email = v; account.email = v; }
+        return { value: v, source: 'manual' };
+      }
       if (identity.email) {
         account.email = identity.email;
         return { value: identity.email, source: 'auto_email' };
@@ -338,6 +413,17 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     }
 
     if (field.kind === 'otp') {
+      if (manual) {
+        // Manual me OTP user se poochho — uske email/mobile par gaya
+        // hoga. Demo/test site page par OTP dikhaye to wahi bata do.
+        const prompt = info.demoOtp
+          ? `🔐 OTP bhejo (test site par demo OTP dikh raha hai: ${info.demoOtp}):`
+          : '🔐 OTP bhejo jo tumhare email/mobile par aaya hai:';
+        const v = await manualAsk(field, prompt,
+          (val) => (/^\d{4,8}$/.test(val.replace(/\s/g, ''))
+            ? null : 'OTP sirf number me bhejo (4-8 digit).'));
+        return { value: v ? v.replace(/\s/g, '') : v, source: 'manual' };
+      }
       if (info.demoOtp) {
         await progress('🔐 Demo OTP page par dikh raha hai, wahi bhar raha hoon...');
         return { value: info.demoOtp, source: 'demo_otp' };
@@ -358,15 +444,15 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     }
 
     if (field.kind === 'checkbox') {
-      if (setup) {
+      if (setup || manual) {
         const v = await askWrap(promptFor(field), field, {});
-        return { value: v, source: 'checkbox_yes' };
+        return { value: v, source: manual ? 'manual' : 'checkbox_yes' };
       }
       return { value: 'YES', source: 'checkbox_yes' };
     }
 
     if (field.tag === 'select') {
-      if (!setup && rec && rec.fixedValue !== undefined && rec.fixedValue !== null) {
+      if (!setup && !manual && rec && rec.fixedValue !== undefined && rec.fixedValue !== null) {
         return { value: rec.fixedValue, source: 'fixed', fixedValue: rec.fixedValue };
       }
       const v = await askWrap(
@@ -375,11 +461,22 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
       const opts = field.options || [];
       const n = parseInt(v, 10);
       const chosen = (!isNaN(n) && opts[n - 1]) ? opts[n - 1].value : v;
-      return { value: v, source: 'fixed', fixedValue: chosen };
+      return manual
+        ? { value: v, source: 'manual' }
+        : { value: v, source: 'fixed', fixedValue: chosen };
+    }
+
+    if (field.kind === 'mobile' && manual) {
+      const v = await manualAsk(field, promptFor(field), (val) => {
+        const digits = val.replace(/[^\d]/g, '');
+        return (digits.length === 10 || (digits.length === 12 && digits.startsWith('91')))
+          ? null : '10-digit mobile number bhejo.';
+      });
+      return { value: v, source: 'manual' };
     }
 
     if (field.kind === 'mobile' || field.kind === 'file') {
-      // Har baar naya chahiye — setup me admin, replay me user dega.
+      // Har baar naya chahiye — setup me admin, replay/manual me user dega.
       let prompt = promptFor(field);
       if (field.kind === 'file' && info.challenge && info.challenge.videoVerification) {
         prompt = '🎥 Video verification hai — apni 5-10 second ki video file bhejo (chehra dikhe, sir left-right). Photo nahi chalegi:';
@@ -390,9 +487,13 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     }
 
     // Baaki text/pincode: setup me admin jo de wahi fixed save, replay
-    // me wahi lagega.
-    if (!setup && rec && rec.fixedValue !== undefined && rec.fixedValue !== null) {
+    // me wahi lagega, manual me user se poochho.
+    if (!setup && !manual && rec && rec.fixedValue !== undefined && rec.fixedValue !== null) {
       return { value: rec.fixedValue, source: 'fixed', fixedValue: rec.fixedValue };
+    }
+    if (manual) {
+      const v = await manualAsk(field, promptFor(field), null);
+      return { value: v, source: 'manual' };
     }
     const v = await askWrap((setup ? '🛠 Setup: ' : '') + promptFor(field), field, {});
     return { value: v, source: 'fixed', fixedValue: v };
@@ -425,7 +526,9 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     page.setDefaultNavigationTimeout(45000);
     await progress(setup
       ? `🛠 Setup: ${site.name} ka page khol raha hoon, dekh raha hoon kya mang raha hai...`
-      : `🌐 ${site.name} par account bana raha hoon...`);
+      : manual
+        ? `✍️ Manual Account — ${site.name} ka page khol raha hoon. Jo detail page mangega, ek-ek karke tumse poochhunga...`
+        : `🌐 ${site.name} par account bana raha hoon...`);
     await gotoWithRetry(page, site.url);
 
     let gridAsks = 0;
@@ -434,14 +537,39 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     let cooldownWaited = false;
 
     for (let step = 1; step <= 25; step++) {
+      if (shouldStop && shouldStop()) {
+        return { ok: false, steps, account, summary: '🛑 Run rok diya gaya.' };
+      }
       const stepStartedAt = Date.now();
       let info = await safeInspect(page);
       if (step === 1 && !info.fields.length && !info.buttons.length) {
         await waitSettled(page, 30000);
         info = await safeInspect(page);
       }
-      const fields = info.fields.map((f) => ({ ...f, kind: classifyField(f) }));
+      let fields = info.fields.map((f) => ({ ...f, kind: classifyField(f) }));
       const recStep = recorded[recIdx] || null;
+
+      // Manual: galat detail par site error de to pura run barbaad na
+      // ho — error saaf batao, bhare hue field saaf karo taaki detail
+      // dobara mangi jaye (inspect bhara field skip kar deta hai).
+      if (manual && step > 1 && info.challenge && info.challenge.errText &&
+          !/account created|successfully/i.test(info.bodyText)) {
+        await progress(
+          `⚠️ Site ne error diya: ${info.challenge.errText}\n` +
+          `Koi baat nahi — sahi detail dobara bhejo, wahi se aage badhunga.`);
+        await page.evaluate(() => {
+          document.querySelectorAll('input, textarea').forEach((el) => {
+            const t = (el.getAttribute('type') || '').toLowerCase();
+            if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file'].includes(t)) return;
+            if (el.closest('.g-recaptcha, .h-captcha, .cf-turnstile')) return;
+            el.value = '';
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+        }).catch(() => {});
+        info = await safeInspect(page);
+        fields = info.fields.map((f) => ({ ...f, kind: classifyField(f) }));
+      }
 
       // Captcha token prefetch (background, Arkose API)
       if (!captchaState.prefetch && info.prefetchCaptcha && info.prefetchCaptcha.sitekey &&
@@ -471,7 +599,7 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
           continue;
         }
         const shot = await shotOf(page);
-        return { ok: false, screenshot: shot, steps, account, retryable: !askedAny,
+        return { ok: false, screenshot: shot, steps, account, retryable: !manual && !askedAny,
           summary: `⛔ Site ne security block laga diya hai${mins ? ` — ${mins} minute baad try karo` : ''}.\n${info.bodyText.slice(0, 250)}` };
       }
       if (info.challenge && info.challenge.checkpoint) {
@@ -499,12 +627,12 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
         // Purane accounts list: setup me admin, replay me khud "naya"
         if (info.challenge && info.challenge.accountsList) {
           let btn = info.buttons.find((b) => /create new account/i.test(b.text));
-          if (setup) {
+          if (setup || manual) {
             const shot = await shotOf(page);
             const answer = await askWrap(
-              '🛠 Setup: 👥 Is email/number par pehle se account bane hain (screenshot dekho).\nNaya account banana hai to "naya" bhejo:',
+              `${setup ? '🛠 Setup: ' : ''}👥 Is email/number par pehle se account bane hain (screenshot dekho).\nNaya account banana hai to "naya" bhejo:`,
               { kind: 'accounts' }, { image: shot });
-            if (!answer) return { ok: false, steps, account, summary: '❌ Setup cancel ho gaya.' };
+            if (!answer) return { ok: false, steps, account, summary: setup ? '❌ Setup cancel ho gaya.' : '❌ Cancel ho gaya.' };
             if (!/naya|new|create/i.test(String(answer))) {
               btn = info.buttons.find((b) => /log ?in/i.test(b.text)) || btn;
             }
@@ -581,7 +709,7 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
           continue;
         }
         const shot = await shotOf(page);
-        return { ok: false, screenshot: shot, steps, account, retryable: !askedAny,
+        return { ok: false, screenshot: shot, steps, account, retryable: !manual && !askedAny,
           summary: `⚠️ Page par aage badhne ka raasta nahi mila.\n${info.heading || info.bodyText.slice(0, 300)}` };
       }
 
@@ -703,7 +831,7 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
     const shot = page ? await shotOf(page) : null;
     return {
       ok: false, screenshot: shot, steps, account,
-      retryable: e.chromium ? false : !askedAny,
+      retryable: e.chromium || manual ? false : !askedAny,
       summary: e.chromium ? e.message : '❌ Kuch gadbad ho gayi, dobara try karo.',
       error: String((e && e.message) || e),
     };
@@ -714,7 +842,8 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
 
 /**
  * runCreate({ site, mode, ask, askButton, progress })
- * site: { id, name, url, flow }  mode: 'setup' | 'replay'
+ * site: { id, name, url, flow }  mode: 'setup' | 'replay' | 'manual'
+ * shouldStop() -> true ho to run beech me ruk jata hai (manual stop button)
  * ask(prompt, field, opts) -> value (file field: local path)
  * askButton(buttons, info) -> button object (setup me admin chunta hai)
  * progress(text)
@@ -722,7 +851,7 @@ async function runAttempt({ site, mode, ask, askButton, progress }) {
  */
 async function runCreate(opts) {
   const first = await runAttempt(opts);
-  if (first.ok || !first.retryable || opts.mode === 'setup') return first;
+  if (first.ok || !first.retryable || opts.mode === 'setup' || opts.mode === 'manual') return first;
   // Replay me transport fail (kuch manga hi nahi) to ek baar fresh
   // context se dobara — point sirf final result par ek baar katega.
   try { await opts.progress('🔁 Page/IP par dikkat aayi, khud dobara try kar raha hoon (point sirf ek baar katega)...'); } catch (_) {}
