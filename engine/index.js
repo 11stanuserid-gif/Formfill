@@ -190,14 +190,12 @@ async function navigateToSiteResultPage(page, verifyResult, log) {
   }
   return { ok: true, route };
 }
-// Lazy Playwright load (2026-12-15, Termux): Playwright throws
-// "Unsupported platform: android" at require time, so only load it when
-// a browser is actually needed. Browser OFF mode never touches it.
-let chromium = null;
-function loadChromium() {
-  if (!chromium) chromium = require('playwright').chromium;
-  return chromium;
-}
+// Chromium API mode (2026-12-16): browser ka saara kaam src/chromium.js
+// me hai — 'api' mode me Chromium alag server se API key + base URL se
+// chalta hai (is machine par install hi nahi, chhota device bhi chalega),
+// 'local' mode me isi machine ka Chromium. Lazy Playwright load bhi wahi
+// hai (Termux par require time throw se bachne ke liye).
+const chromiumMod = require('../src/chromium');
 const captcha = require('../src/captcha');
 const antiblock = require('../src/antiblock');
 const directSubmit = require('../src/direct-submit');
@@ -241,10 +239,11 @@ function arkoseBase() {
 // Chromium-free mode (2026-12-15): jab solver+proxy localhost pe ho to
 // bot bina Chromium ke bhi chal sakta hai — proxy route primary hai,
 // result text me aata hai, screenshot skip. Admin Keys se on/off.
+// Android par LOCAL Chromium nahi chal sakta (khud OFF), lekin API mode
+// me Chromium bahar ke server par hai isliye phone par bhi chal sakta
+// hai — ye faisla src/chromium.js karta hai.
 function chromiumDisabled() {
-  // Android/Termux pe Chromium chal hi nahi sakta — khud OFF.
-  if (process.platform === 'android') return true;
-  return require('../src/config').get('CHROMIUM_DISABLED') === '1';
+  return chromiumMod.chromiumDisabled();
 }
 function arkoseCall(method, reqPath, body) {
   return new Promise((resolve) => {
@@ -1157,16 +1156,12 @@ async function humanFill(handle, val, type) {
 // the local proxy for all contexts (it chains to the egress + residential
 // proxy by host — the per-job "proxy" was only for logging anyway).
 // If the shared browser ever dies, getSharedBrowser() relaunches it.
-let sharedBrowser = null;
+// Shared browser src/chromium.js se aata hai: API mode me remote server
+// ka browser (ek retry ke saath), local mode me isi machine ka Chromium
+// (LOCAL_PROXY_URL/egress proxy ke saath, jaise pehle tha). Settings
+// badalne par naya connection khud ban jata hai.
 async function getSharedBrowser() {
-  if (sharedBrowser && sharedBrowser.isConnected()) return sharedBrowser;
-  const launchOpts = { headless: true, args: antiblock.launchArgs() };
-  const chromiumProxy = process.env.LOCAL_PROXY_URL || process.env.HTTPS_PROXY || process.env.https_proxy || '';
-  if (chromiumProxy) {
-    launchOpts.proxy = { server: chromiumProxy, bypass: 'localhost,127.0.0.1' };
-  }
-  sharedBrowser = await loadChromium().launch(launchOpts);
-  return sharedBrowser;
+  return chromiumMod.getSharedBrowser();
 }
 
 async function openPage(formUrl, profile, log) {
@@ -1199,7 +1194,28 @@ async function openPage(formUrl, profile, log) {
       // Per-user proxy (2026-12-10): a context-level proxy overrides the
       // browser-level local proxy for THIS context only, so this user's
       // requests go through their own dedicated proxy instance.
-      if (profile.userProxyPort) {
+      // API mode (2026-12-16): Chromium alag server par hai, wo is
+      // machine ke 127.0.0.1 ko nahi dekh sakta — isliye user ka proxy
+      // seedha context proxy me jata hai (host/port/auth), taaki traffic
+      // phir bhi SIRF usi ke proxy se jaye, shared pool se kabhi nahi.
+      if (profile.userProxy && chromiumMod.browserMode() === 'api') {
+        const up = profile.userProxy;
+        ctxOpts.proxy = { server: `${up.tls ? 'https' : 'http'}://${up.host}:${up.port}` };
+        if (up.auth) {
+          const decoded = Buffer.from(up.auth, 'base64').toString('utf8');
+          const colon = decoded.indexOf(':');
+          ctxOpts.proxy.username = colon === -1 ? decoded : decoded.slice(0, colon);
+          ctxOpts.proxy.password = colon === -1 ? '' : decoded.slice(colon + 1);
+        }
+      } else if (profile.userProxyPort) {
+        if (chromiumMod.browserMode() === 'api') {
+          // Sirf localhost port mila, seedha proxy nahi — remote browser
+          // use nahi kar sakta. Shared pool par girna mana hai (strict
+          // own-proxy rule), isliye saaf error.
+          throw chromiumMod.chromiumError(
+            'Your proxy could not be used with the remote browser. Please set your proxy again via Set Proxy and try again — your request was NOT sent through the shared pool.',
+            'USER_PROXY_REMOTE');
+        }
         ctxOpts.proxy = { server: `http://127.0.0.1:${profile.userProxyPort}` };
       }
       context = await browser.newContext(ctxOpts);
@@ -1235,6 +1251,10 @@ async function openPage(formUrl, profile, log) {
       // retry it (the promo is over or not started, retrying burns proxy
       // data and time for nothing).
       if (/^CAMPAIGN_(CLOSED|COMING_SOON)/.test(String((e && e.message) || e))) throw e;
+      // Chromium API ki setting/connection ki galti page retry se nahi
+      // theek hogi (connect retry src/chromium.js me ho chuka hai) —
+      // turant upar bhejo, caller saaf message dega.
+      if (e && e.chromium) throw e;
       log(`page open failed via ${proxy ? antiblock.proxyHostForLog(proxy) : 'direct'} (attempt ${attempt + 1}/${MAX_ATTEMPTS}): ${(e && e.message || e).toString().split('\n')[0]}`);
       if (attempt + 1 < MAX_ATTEMPTS) {
         log('proxy is slow/failing — waiting 5s and trying again...');
@@ -1246,7 +1266,7 @@ async function openPage(formUrl, profile, log) {
 }
 
 async function runFillJob(opts) {
-  const { form, nameRecord, email, phone, otpProvider, onProgress = () => {}, onStatus, onDetails, screenshotsDir, userProxyPort = null } = opts;
+  const { form, nameRecord, email, phone, otpProvider, onProgress = () => {}, onStatus, onDetails, screenshotsDir, userProxyPort = null, userProxy = null } = opts;
   const log = (m) => onProgress(m);
   const startedAt = Date.now();
   const shotDir = screenshotsDir || path.join(__dirname, '..', 'data', 'screenshots');
@@ -1259,8 +1279,9 @@ async function runFillJob(opts) {
   // Per-user proxy (2026-12-10): if this user set their own proxy, their
   // Chromium context routes through their dedicated localhost proxy
   // instance ONLY (never the shared pool, never another user's proxy).
-  if (userProxyPort) {
+  if (userProxyPort || userProxy) {
     profile.userProxyPort = userProxyPort;
+    profile.userProxy = userProxy;
     log(`using your own proxy for this request (dedicated, not shared)`);
   }
   if (profile.antiBlock) {
@@ -1286,7 +1307,7 @@ async function runFillJob(opts) {
   // the OTP is sent, fall through to the browser route below (no point
   // charged, no OTP orphaned). Per-user Set Proxy jobs keep the browser
   // route so their own proxy is used strictly.
-  if (isGoldDropForm && !userProxyPort && require('../src/config').get('ARKOSE_PROXY_KEY') && Date.now() >= proxyRouteCooldownUntil) {
+  if (isGoldDropForm && !userProxyPort && !userProxy && require('../src/config').get('ARKOSE_PROXY_KEY') && Date.now() >= proxyRouteCooldownUntil) {
     // Up to 2 proxy attempts: a transport failure retries once on a fresh
     // session (= fresh Telangana/AP IP) before the browser backup, so
     // most forms still go through the residential line.
@@ -1351,6 +1372,17 @@ async function runFillJob(opts) {
       }
       if (/^CAMPAIGN_COMING_SOON/.test(msg)) {
         return { success: false, reason: 'campaign_coming_soon', resultText: 'This promo has not started yet. Please try again later.', screenshotPath: shotPath, fieldsFilled: [] };
+      }
+      // Chromium API mode: URL/key set nahi ya server se jud nahi paya.
+      // Arkose primary route pehle hi try ho chuka hai; browser backup
+      // nahi khul paya to saaf message, point safe, bot crash nahi.
+      if (e && e.chromium) {
+        log(`browser unavailable (${e.code || 'CHROMIUM_ERROR'}): ${msg.split('\n')[0]}`);
+        return {
+          success: false, reason: 'browser_unavailable', route: 'browser',
+          resultText: 'The site is busy right now. Please wait 2-3 minutes and try again — no point was used.',
+          screenshotPath: null, fieldsFilled: [],
+        };
       }
       throw e;
     }
@@ -2142,4 +2174,10 @@ function getTokenPoolSize() {
   return tokenPool.length;
 }
 
-module.exports = { runFillJob, getWinnersList, pickPackPhoto, getTokenPoolSize };
+module.exports = {
+  runFillJob, getWinnersList, pickPackPhoto, getTokenPoolSize,
+  // Chromium API mode (admin panel Test Connection / status ke liye)
+  testChromiumConnection: chromiumMod.testChromiumConnection,
+  chromiumStatus: chromiumMod.chromiumStatus,
+  browserMode: chromiumMod.browserMode,
+};

@@ -244,6 +244,22 @@ function getUserProxyPortForJob(telegramId) {
   e.rr = (e.rr + 1) % list.length;
   return ensureUserProxy(telegramId, proxyStr);
 }
+// Chromium API mode (2026-12-16): remote browser is machine ke
+// 127.0.0.1 ko nahi dekh sakta, isliye job ko localhost port ke saath
+// user ka proxy seedha (parsed host/port/auth) bhi do — engine API mode
+// me use context proxy me dalega, traffic phir bhi SIRF user ke proxy
+// se jayega. Round-robin wahi hai jo getUserProxyPortForJob ka hai.
+function getUserProxyForJob(telegramId) {
+  const list = getUserProxyList(telegramId);
+  if (list.length === 0) return null;
+  const e = userEntry(telegramId);
+  const proxyStr = list[e.rr % list.length];
+  e.rr = (e.rr + 1) % list.length;
+  const port = ensureUserProxy(telegramId, proxyStr);
+  if (!port) return null;
+  return { port, parsed: parseUserProxy(proxyStr) };
+}
+
 // Start (or restart, if the proxy changed) the dedicated localhost proxy
 // instance for THIS proxy of this user. Returns the port, or null.
 function ensureUserProxy(telegramId, proxyStr) {
@@ -305,5 +321,5 @@ function startAllUserProxies() {
 module.exports = {
   parseUserProxy, parseBulkProxies, maskProxyForLog, testUserProxy,
   getUserProxyList, ensureUserProxy, getUserProxyPort,
-  getUserProxyPortForJob, removeUserProxy, startAllUserProxies,
+  getUserProxyPortForJob, getUserProxyForJob, removeUserProxy, startAllUserProxies,
 };

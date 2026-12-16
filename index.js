@@ -48,6 +48,26 @@ try {
     cfg.set('USER_PANEL', '0');
     console.log('[main] fresh install: user panel OFF (admin panel se ON karo)');
   }
+  // Browser Mode (2026-12-16, Chromium API mode): FRESH install par
+  // 'api' — Chromium is machine par install hi nahi hota, alag server
+  // se API key + base URL se chalta hai (chhota device bhi chalega).
+  // Existing production DB par 'local' — abhi wahi chal raha hai, live
+  // route na tute. Admin baad me panel se mode badal sakta hai.
+  if (!cfg.get('BROWSER_MODE')) {
+    let userCount = 0;
+    try { userCount = db.getDb().prepare('SELECT COUNT(*) AS c FROM users').get().c; } catch (_) {}
+    const freshInstall = Boolean(db.getSetting('config:BOT_TOKEN', '')) && userCount === 0;
+    if (cfg.get('CHROMIUM_URL')) {
+      cfg.set('BROWSER_MODE', 'api');
+      console.log('[main] browser mode: API (Chromium URL pehle se set hai)');
+    } else if (freshInstall) {
+      cfg.set('BROWSER_MODE', 'api');
+      console.log('[main] fresh install: browser mode API — admin panel (🔑 Keys) me Chromium base URL + API key dalo, warna sirf Arkose proxy route chalega');
+    } else {
+      cfg.set('BROWSER_MODE', 'local');
+      console.log('[main] browser mode: Local (existing deployment, pehle jaisa hi)');
+    }
+  }
 } catch (_) {}
 
 // Startup cleanup (2026-12-10): a restart wipes the in-memory OTP waiters

@@ -1,0 +1,22 @@
+# FormFill Bot — HALKA (lite) deploy, Chromium ke BINA:
+#   docker compose -f docker-compose.lite.yml up -d --build
+# Browser Mode API: Chromium alag server se API key + base URL se chalta
+# hai (admin panel 🔑 Keys me dalo). Local Chromium chahiye to purana
+# docker-compose.yml use karo (badi Playwright image).
+services:
+  formfill-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.lite
+    container_name: formfill-bot
+    restart: always
+    env_file:
+      - .env
+    environment:
+      - ADMIN_PORT=3101
+    ports:
+      - "3101:3101"
+    volumes:
+      # Persistent data: DB (users/points/orders), screenshots,
+      # pack photos, backups. Survives updates and restarts.
+      - ./data:/app/data

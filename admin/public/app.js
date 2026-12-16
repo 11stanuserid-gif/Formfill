@@ -630,6 +630,11 @@
       $('keys-base-current').textContent = s.arkoseBase || '—';
       toggleState = { browserOn: !!s.browserOn, resultImageOn: !!s.resultImageOn, userPanelOn: !!s.userPanelOn };
       paintToggles();
+      $('chr-mode-current').textContent = s.browserMode === 'api' ? 'API (alag server se, is machine par install nahi)' : 'Local (isi machine ka Chromium)';
+      $('chr-url-current').textContent = s.chromiumUrl || 'set nahi hai';
+      $('chr-key-masked').textContent = s.chromiumKeyMasked || 'not set';
+      $('chr-mode-input').value = s.browserMode || 'api';
+      $('chr-auth-input').value = s.chromiumAuth || 'x-api-key';
     }).catch(function (err) { showMsg(err.message, 'error'); });
   }
   $('keys-save-btn').addEventListener('click', function () {
@@ -656,6 +661,32 @@
         showMsg('Setting live ho gayi.', 'ok');
       }).catch(function (err) { showMsg(err.message, 'error'); });
   }
+  $('chr-save-btn').addEventListener('click', function () {
+    var payload = {
+      browser_mode: $('chr-mode-input').value,
+      chromium_auth: $('chr-auth-input').value,
+      chromium_url: $('chr-url-input').value.trim(),
+      chromium_key: $('chr-key-input').value.trim(),
+    };
+    api('/api/settings/keys', { method: 'POST', body: JSON.stringify(payload) })
+      .then(function () {
+        showMsg('Chromium settings save ho gayin — turant live hain.', 'ok');
+        $('chr-url-input').value = ''; $('chr-key-input').value = '';
+        loadKeys();
+      }).catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  $('chr-test-btn').addEventListener('click', function () {
+    var btn = $('chr-test-btn');
+    btn.disabled = true; btn.textContent = '🧪 Test ho raha hai…';
+    $('chr-test-result').textContent = '';
+    api('/api/settings/chromium-test', { method: 'POST', body: JSON.stringify({}) })
+      .then(function (r) {
+        $('chr-test-result').textContent = r.ok
+          ? ('✅ Chromium jud gaya! Mode: ' + r.mode + ' (' + r.kind + '), Chrome ' + r.version + ', page test ' + (r.pageOk ? 'OK' : 'fail') + ', ' + r.ms + 'ms')
+          : ('❌ Test fail: ' + (r.error || 'connection fail'));
+      }).catch(function (err) { $('chr-test-result').textContent = '❌ Test fail: ' + err.message; })
+      .finally(function () { btn.disabled = false; btn.textContent = '🧪 Test Connection'; });
+  });
   $('toggle-browser').addEventListener('click', function () { sendToggle({ browser_on: !toggleState.browserOn }); });
   $('toggle-result-image').addEventListener('click', function () { sendToggle({ result_image_on: !toggleState.resultImageOn }); });
   $('toggle-user-panel').addEventListener('click', function () {

@@ -6,15 +6,43 @@ backup browser + free proxy pool + SolveGate.
 
 ## Deploy (VPS / koi bhi server)
 
-Server pe Docker hona chahiye (2 GB RAM minimum).
+Ek command wala installer (halki lite image, Chromium download nahi hota):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/11stanuserid-gif/Formfill/main/install-vps.sh | bash
+```
+
+Phone (Termux) par:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/11stanuserid-gif/Formfill/main/install-android.sh | bash
+```
+
+Manual Docker deploy:
 
 ```bash
 git clone <repo-url> formfill-bot
 cd formfill-bot
 cp .env.example .env
 # .env me apni keys dalo (BOT_TOKEN, ARKOSE keys, ADMIN_TELEGRAM_ID)
-docker compose up -d
+docker compose -f docker-compose.lite.yml up -d --build
 ```
+
+## Chromium Browser Mode (API / Local)
+
+Fresh install par **Browser Mode API** rehta hai: Chromium is machine par
+install hi nahi hota, alag server se **API key + base URL** se chalta hai
+(Arkose second version Chromium ka base URL + key deta hai). Setup ke baad
+admin panel me dalo — Telegram `/admin` → 🔑 Keys, ya website panel →
+Keys → Chromium card. Wahan **Test Connection** button se judna check ho
+jata hai. Isse bot halka rehta hai aur chhote device (phone, chhota VPS)
+par bhi browser route chal sakta hai. Bina Chromium API set kiye sirf
+Arkose proxy route chalega (result card ke saath), bot band nahi hoga.
+
+**Local mode** chahiye (Chromium isi server par) to installer ko
+`--with-chromium` ke saath chalao, ya full image use karo
+(`docker compose up -d --build`), phir admin panel me Browser Mode =
+Local kar do.
 
 Bas. Bot live ho jayega:
 - Telegram bot polling shuru
@@ -26,7 +54,9 @@ Bas. Bot live ho jayega:
 ```bash
 cd formfill-bot
 git pull
-docker compose up -d --build
+docker compose -f docker-compose.lite.yml up -d --build
+# local Chromium wali full image use kar rahe ho to:
+# docker compose up -d --build
 ```
 
 Data (users, points, orders) `data/` folder me rehta hai — update se

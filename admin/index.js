@@ -446,6 +446,13 @@ function createAdminApp() {
       arkoseProxyKeyMasked: config.mask(config.get('ARKOSE_PROXY_KEY')),
       arkoseBase: config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond',
       browserOn: config.get('CHROMIUM_DISABLED') !== '1',
+      // Chromium API mode (2026-12-16): mode api = Chromium alag server
+      // se API key + base URL se, local = isi machine ka. Key masked hi.
+      browserMode: require('../src/chromium').browserMode(),
+      chromiumUrl: config.get('CHROMIUM_URL') || '',
+      chromiumKeyMasked: config.mask(config.get('CHROMIUM_KEY')),
+      chromiumKeySet: Boolean(config.get('CHROMIUM_KEY')),
+      chromiumAuth: String(config.get('CHROMIUM_AUTH') || 'x-api-key').toLowerCase(),
       resultImageOn: config.get('RESULT_IMAGE') !== '0',
       userPanelOn: config.get('USER_PANEL') !== '0',
       emailApiKeySet: Boolean(config.get('EMAIL_API_KEY')),
@@ -464,25 +471,50 @@ function createAdminApp() {
   });
 
   // Keys change (Telegram Keys section jaisa): khaali field = koi change nahi.
-  api.post('/settings/keys', (req, res) => {
+  api.post('/settings/keys', async (req, res) => {
     const body = req.body || {};
     const captcha = String(body.arkose_captcha_key || '').trim();
     const proxy = String(body.arkose_proxy_key || '').trim();
     const base = String(body.arkose_base || '').trim();
+    const chrUrl = String(body.chromium_url || '').trim();
+    const chrKey = String(body.chromium_key || '').trim();
+    const chrAuth = String(body.chromium_auth || '').trim().toLowerCase();
+    const chrMode = String(body.browser_mode || '').trim().toLowerCase();
     if (captcha && captcha.length < 8) return res.status(400).json({ ok: false, error: 'Captcha key bahut chhoti lagti hai — poori key dalo.' });
     if (proxy && proxy.length < 8) return res.status(400).json({ ok: false, error: 'Proxy key bahut chhoti lagti hai — poori key dalo.' });
     if (base && !/^https?:\/\/.+/.test(base)) return res.status(400).json({ ok: false, error: 'Arkose server URL sahi nahi hai (http:// ya https:// se shuru ho).' });
-    if (!captcha && !proxy && !base) return res.status(400).json({ ok: false, error: 'Kuch change karne ko dala hi nahi.' });
+    if (chrUrl && !/^(https?|wss?):\/\/.+/.test(chrUrl)) return res.status(400).json({ ok: false, error: 'Chromium base URL sahi nahi hai (http://, https://, ws:// ya wss:// se shuru ho).' });
+    if (chrKey && chrKey.length < 8) return res.status(400).json({ ok: false, error: 'Chromium API key bahut chhoti lagti hai — poori key dalo.' });
+    if (chrAuth && !['x-api-key', 'bearer', 'query', 'none'].includes(chrAuth)) return res.status(400).json({ ok: false, error: 'Chromium key tareeka galat hai (x-api-key / bearer / query / none).' });
+    if (chrMode && !['api', 'local'].includes(chrMode)) return res.status(400).json({ ok: false, error: 'Browser mode galat hai (api ya local).' });
+    if (!captcha && !proxy && !base && !chrUrl && !chrKey && !chrAuth && !chrMode) return res.status(400).json({ ok: false, error: 'Kuch change karne ko dala hi nahi.' });
     if (captcha) config.set('ARKOSE_CAPTCHA_KEY', captcha);
     if (proxy) config.set('ARKOSE_PROXY_KEY', proxy);
     if (base) config.set('ARKOSE_BASE', base.replace(/\/+$/, ''));
+    if (chrUrl) { config.set('CHROMIUM_URL', chrUrl.replace(/\/+$/, '')); if (!chrMode) config.set('BROWSER_MODE', 'api'); }
+    if (chrKey) config.set('CHROMIUM_KEY', chrKey);
+    if (chrAuth) config.set('CHROMIUM_AUTH', chrAuth);
+    if (chrMode) config.set('BROWSER_MODE', chrMode);
+    if (chrUrl || chrKey || chrAuth || chrMode) {
+      await require('../src/chromium').closeSharedBrowser().catch(() => {});
+    }
     console.log('[admin-web] keys updated from web panel (values masked)');
     return res.json({
       ok: true,
       arkoseCaptchaKeyMasked: config.mask(config.get('ARKOSE_CAPTCHA_KEY')),
       arkoseProxyKeyMasked: config.mask(config.get('ARKOSE_PROXY_KEY')),
       arkoseBase: config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond',
+      browserMode: require('../src/chromium').browserMode(),
+      chromiumUrl: config.get('CHROMIUM_URL') || '',
+      chromiumKeyMasked: config.mask(config.get('CHROMIUM_KEY')),
+      chromiumAuth: String(config.get('CHROMIUM_AUTH') || 'x-api-key').toLowerCase(),
     });
+  });
+
+  // Chromium Test Connection (Telegram panel jaisa): jud kar version/health.
+  api.post('/settings/chromium-test', async (req, res) => {
+    const r = await require('../src/chromium').testChromiumConnection();
+    return res.json(r);
   });
 
   // Toggles: Browser / Result Image / User Panel (Telegram panel jaisi values).

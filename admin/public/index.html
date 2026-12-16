@@ -402,6 +402,21 @@
         <div class="btn-row"><button class="btn" id="keys-save-btn">Save Keys</button></div>
       </div>
       <div class="card">
+        <h3>🌐 Chromium (Browser Mode)</h3>
+        <p style="color:var(--muted); font-size:14px; margin-bottom:12px;">API mode me Chromium is machine par install hi nahi hota — alag server se API key + base URL se chalta hai, chhota device bhi chalega. Local mode me isi machine ka Chromium chalega.</p>
+        <div class="settings-row"><div><div class="key">Browser Mode</div><div class="val" id="chr-mode-current">—</div></div></div>
+        <div class="settings-row"><div><div class="key">🔗 Chromium Base URL</div><div class="val" id="chr-url-current">—</div></div></div>
+        <div class="settings-row"><div><div class="key">🔑 Chromium API Key</div><div class="val" id="chr-key-masked">—</div></div></div>
+        <div class="form-grid" style="margin-top:12px;">
+          <div><label for="chr-mode-input">Browser Mode</label><select id="chr-mode-input"><option value="api">API (alag server se)</option><option value="local">Local (isi machine ka)</option></select></div>
+          <div><label for="chr-auth-input">Key Bhejne Ka Tareeka</label><select id="chr-auth-input"><option value="x-api-key">X-API-Key header</option><option value="bearer">Authorization Bearer</option><option value="query">URL query (?api_key=)</option><option value="none">Koi key nahi</option></select></div>
+          <div class="full"><label for="chr-url-input">Chromium Base URL</label><input type="url" id="chr-url-input" placeholder="https://server:port ya ws://server:port/..."></div>
+          <div class="full"><label for="chr-key-input">Chromium API Key</label><input type="password" id="chr-key-input" autocomplete="off" placeholder="Nayi key paste karo (khaali = change nahi)"></div>
+        </div>
+        <div class="btn-row"><button class="btn" id="chr-save-btn">Save Chromium Settings</button><button class="btn btn-secondary" id="chr-test-btn">🧪 Test Connection</button></div>
+        <p class="val" id="chr-test-result" style="margin-top:10px;"></p>
+      </div>
+      <div class="card">
         <h3>Toggles</h3>
         <div class="settings-row"><div><div class="key">🌐 Browser (Chromium)</div><div class="val">OFF = proxy-only mode</div></div><button class="btn btn-secondary btn-small" id="toggle-browser">—</button></div>
         <div class="settings-row"><div><div class="key">🖼️ Result Image</div><div class="val">Result ke saath image bhejni hai ya nahi</div></div><button class="btn btn-secondary btn-small" id="toggle-result-image">—</button></div>

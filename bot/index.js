@@ -550,10 +550,15 @@ function createBot(token) {
       // is the developer's real proxy for everyone. Set Proxy is just an
       // option for users who want their own proxy instead.
       let userProxyPort = null;
+      let ownProxy = null;
       const ownProxyList = userProxy.getUserProxyList(ctx.from.id);
       if (ownProxyList.length > 0) {
         try {
-          userProxyPort = userProxy.getUserProxyPortForJob(ctx.from.id);
+          // Chromium API mode ke liye seedha proxy bhi (remote browser
+          // localhost port nahi dekh sakta); local mode me port chalega.
+          const picked = userProxy.getUserProxyForJob(ctx.from.id);
+          userProxyPort = picked ? picked.port : null;
+          ownProxy = picked ? picked.parsed : null;
         } catch (e) {
           console.log(`[bot] user proxy lookup failed: ${(e && e.message) || e}`);
           userProxyPort = null;
@@ -565,7 +570,7 @@ function createBot(token) {
       }
       const res = await runFillJob({
         form, nameRecord, email: emailAddr, phone,
-        otpProvider, onProgress: progress, onStatus, onDetails, userProxyPort,
+        otpProvider, onProgress: progress, onStatus, onDetails, userProxyPort, userProxy: ownProxy,
       });
       // User ko kabhi page ka raw text NAHI dikhana — wo lamba form content
       // bot ko bekaar dikhata hai. Har haal me ek chhota saaf message.
@@ -579,6 +584,7 @@ function createBot(token) {
           case 'otp_fields': return 'Could not find the OTP input box on the site. Please try again.';
           case 'site_error': return 'The site rejected the form. Please try another number.';
           case 'rate_limited': return 'The site is busy right now (too many requests). Please wait 2-3 minutes and try again — no point was used.';
+          case 'browser_unavailable': return 'The site is busy right now. Please wait 2-3 minutes and try again — no point was used.';
           case 'number_rejected': return 'This number was not accepted on the site — it may already be registered or invalid. Try another number.';
           case 'campaign_closed': return 'This promo has been closed by the site. No form was submitted and no point was used.';
           case 'campaign_coming_soon': return 'This promo has not started yet. Please try again later.';

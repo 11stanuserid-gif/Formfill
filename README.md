@@ -41,10 +41,21 @@ mein paste kar deta hai.
 cd ~/workspace/formfill-bot
 cp .env.example .env
 # .env mein BOT_TOKEN aur ADMIN_PASSWORD bharo
-npm install
-npx playwright install chromium   # pehli baar — Chromium download hota hai
+npm install --ignore-scripts      # Chromium download NAHI hota (halka install)
 npm run seed                      # ~2000 Indian names database mein daalo
 npm start
+```
+
+**Browser Mode (Chromium):** fresh install par mode **API** rehta hai —
+Chromium is machine par install hi nahi hota, alag server se **API key +
+base URL** se chalta hai (admin panel 🔑 Keys me dalo, Test Connection se
+check karo). Isse bot chhote device (phone/Termux, chhota VPS) par bhi
+chal sakta hai. Bina Chromium API set kiye sirf Arkose proxy route chalega.
+
+Local Chromium chahiye to mode **Local** karo aur pehle download karo:
+
+```bash
+npx playwright install chromium   # sirf local mode ke liye
 ```
 
 - Admin panel: `http://127.0.0.1:3101` (ya `ADMIN_PORT` jo `.env` mein ho).

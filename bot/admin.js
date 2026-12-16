@@ -251,12 +251,22 @@ async function showKeys(ctx) {
   const base = config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond';
   const noChromium = config.get('CHROMIUM_DISABLED') === '1';
   const resultImage = config.get('RESULT_IMAGE') !== '0';
+  // Chromium API mode (2026-12-16): mode api = Chromium alag server se
+  // API key + base URL se (is machine par install nahi), local = isi
+  // machine ka Chromium. Smart Bot jaisa hi design.
+  const chr = require('../src/chromium').chromiumStatus();
+  const authLabel = { 'x-api-key': 'X-API-Key header', bearer: 'Authorization Bearer', query: 'URL query (?api_key=)', none: 'koi key nahi' }[chr.auth] || chr.auth;
   await show(ctx,
-    `🔑 Keys\n\n🎯 Arkose Captcha Key: ${config.mask(captcha)}\n🌐 Arkose Proxy Key: ${config.mask(proxy)}\n🖥️ Arkose Server: ${base}\n🚫 Chromium: ${noChromium ? 'OFF (proxy-only mode)' : 'ON (browser backup)'}\n🖼️ Result Image: ${resultImage ? 'ON' : 'OFF'}\n\nTap a button, then send the new value. It applies immediately — no restart needed.`,
+    `🔑 Keys\n\n🎯 Arkose Captcha Key: ${config.mask(captcha)}\n🌐 Arkose Proxy Key: ${config.mask(proxy)}\n🖥️ Arkose Server: ${base}\n🚫 Chromium: ${noChromium ? 'OFF (proxy-only mode)' : 'ON (browser backup)'}\n🌐 Browser Mode: ${chr.mode === 'api' ? 'API (alag server se, is machine par install nahi)' : 'Local (isi machine ka Chromium)'}\n🔗 Chromium Base URL: ${chr.url || 'set nahi hai'}\n🔑 Chromium API Key: ${chr.keyMasked}\n🪪 Key bhejne ka tareeka: ${authLabel}\n🖼️ Result Image: ${resultImage ? 'ON' : 'OFF'}\n\nTap a button, then send the new value. It applies immediately — no restart needed.`,
     Markup.inlineKeyboard([
       [cbtn('🎯 Set Captcha Key', 'adm:keyset:ARKOSE_CAPTCHA_KEY')],
       [cbtn('🌐 Set Proxy Key', 'adm:keyset:ARKOSE_PROXY_KEY')],
       [cbtn('🖥️ Set Arkose Server URL', 'adm:keyset:ARKOSE_BASE')],
+      [cbtn(chr.mode === 'api' ? '🌐 Browser Mode: API (Local karne ko dabao)' : '💻 Browser Mode: Local (API karne ko dabao)', 'adm:browsermodetoggle')],
+      [cbtn('🔗 Set Chromium Base URL', 'adm:keyset:CHROMIUM_URL')],
+      [cbtn('🔑 Set Chromium API Key', 'adm:keyset:CHROMIUM_KEY')],
+      [cbtn(`🪪 Key Tareeka: ${authLabel} (badalne ko dabao)`, 'adm:chromiumauthcycle')],
+      [cbtn('🧪 Chromium Test Connection', 'adm:chromiumtest')],
       [cbtn(noChromium ? '✅ Chromium ON karo' : '🚫 Chromium OFF karo', 'adm:chromiumtoggle')],
       [cbtn(resultImage ? '🖼️ Result Image OFF karo' : '🖼️ Result Image ON karo', 'adm:resultimagetoggle')],
       [cbtn('⬅️ Back', 'adm:menu')],
@@ -361,9 +371,41 @@ function setupAdmin(bot) {
         config.set('CHROMIUM_DISABLED', now ? '' : '1');
         return param === 'menu' ? showMenu(ctx) : showKeys(ctx);
       }
+      if (action === 'browsermodetoggle') {
+        const chrMod = require('../src/chromium');
+        const next = chrMod.browserMode() === 'api' ? 'local' : 'api';
+        config.set('BROWSER_MODE', next);
+        await chrMod.closeSharedBrowser().catch(() => {});
+        await ctx.reply(next === 'api'
+          ? '✅ Browser Mode: API. Ab Chromium alag server se chalega — Base URL + API key set karo, phir Test Connection dabao.'
+          : '✅ Browser Mode: Local. Ab isi machine ka Chromium chalega (install hona chahiye, warna installer --with-chromium se chalao).');
+        return showKeys(ctx);
+      }
+      if (action === 'chromiumauthcycle') {
+        const order = ['x-api-key', 'bearer', 'query', 'none'];
+        const cur = String(config.get('CHROMIUM_AUTH') || 'x-api-key').toLowerCase();
+        const next = order[(order.indexOf(cur) + 1) % order.length];
+        config.set('CHROMIUM_AUTH', next);
+        await require('../src/chromium').closeSharedBrowser().catch(() => {});
+        return showKeys(ctx);
+      }
+      if (action === 'chromiumtest') {
+        await ctx.reply('🧪 Chromium se jud kar test kar raha hoon...');
+        const r = await require('../src/chromium').testChromiumConnection();
+        await ctx.reply(r.ok
+          ? `✅ Chromium jud gaya!\nMode: ${r.mode} (${r.kind})\nChrome version: ${r.version}\nPage test: ${r.pageOk ? 'OK' : 'fail'}\nTime: ${r.ms}ms`
+          : `❌ Chromium test fail (${r.mode} mode, ${r.ms}ms):\n${r.error}`);
+        return showKeys(ctx);
+      }
       if (action === 'keyset') {
         adminState.set(ctx.from.id, { step: 'keyset', keyName: param });
-        return show(ctx, `🔑 Send the new ${param === 'ARKOSE_PROXY_KEY' ? 'Arkose Proxy key' : param === 'ARKOSE_BASE' ? 'Arkose Server URL (e.g. http://localhost:8100)' : 'Arkose Captcha key'}:`, Markup.inlineKeyboard([
+        const labels = {
+          ARKOSE_PROXY_KEY: 'Arkose Proxy key',
+          ARKOSE_BASE: 'Arkose Server URL (e.g. http://localhost:8100)',
+          CHROMIUM_URL: 'Chromium Base URL (Arkose second version wala, e.g. https://server:port ya ws://server:port/...)',
+          CHROMIUM_KEY: 'Chromium API key',
+        };
+        return show(ctx, `🔑 Send the new ${labels[param] || 'Arkose Captcha key'}:`, Markup.inlineKeyboard([
           [cbtn('❌ Cancel', 'adm:keys')],
         ]));
       }
@@ -599,9 +641,19 @@ function setupAdmin(bot) {
           await ctx.reply('That looks too short — send the full value:');
           return;
         }
-        config.set(st.keyName, text);
+        if ((st.keyName === 'CHROMIUM_URL' || st.keyName === 'ARKOSE_BASE') && !/^(https?|wss?):\/\/.+/.test(text)) {
+          await ctx.reply('Ye sahi URL nahi lagta — http://, https://, ws:// ya wss:// se shuru hona chahiye. Dobara bhejo:');
+          return;
+        }
+        config.set(st.keyName, text.replace(/\/+$/, ''));
+        if (st.keyName === 'CHROMIUM_URL' || st.keyName === 'CHROMIUM_KEY') {
+          // URL/key dala matlab admin API mode chahta hai.
+          if (st.keyName === 'CHROMIUM_URL') config.set('BROWSER_MODE', 'api');
+          await require('../src/chromium').closeSharedBrowser().catch(() => {});
+        }
         adminState.delete(ctx.from.id);
-        await ctx.reply(`✅ ${st.keyName} saved (${st.keyName === 'ARKOSE_BASE' ? text : config.mask(text)}). It is live now — no restart needed.`);
+        const isUrl = st.keyName === 'ARKOSE_BASE' || st.keyName === 'CHROMIUM_URL';
+        await ctx.reply(`✅ ${st.keyName} saved (${isUrl ? text : config.mask(text)}). It is live now — no restart needed.${st.keyName === 'CHROMIUM_URL' ? ' Browser Mode API ho gaya — ab Test Connection dabao.' : ''}`);
         return showKeys(ctx);
       }
       if (st.step === 'batchadd') {

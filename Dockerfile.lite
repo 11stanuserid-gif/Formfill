@@ -1,0 +1,26 @@
+# FormFill Bot — HALKI (lite) image, Chromium ke BINA (2026-12-16).
+# Browser Mode API ke liye hai: Chromium alag server se API key + base
+# URL se chalta hai (admin panel 🔑 Keys me dalo), is machine par
+# install hi nahi hota. Chhota VPS bhi chalega.
+# Local Chromium chahiye to purana Dockerfile (Playwright image) use karo.
+FROM node:24-bookworm-slim
+
+WORKDIR /app
+
+# Dependencies: --ignore-scripts taaki Playwright ka browser download
+# wala hissa bilkul na chale (client library hi kaafi hai remote ke liye).
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
+
+# App source
+COPY . .
+
+# Runtime data (DB, screenshots, pack photos, backups) volume me rehta hai
+RUN mkdir -p data/screenshots data/pack-photos data/backups
+VOLUME ["/app/data"]
+
+ENV NODE_ENV=production
+ENV ADMIN_PORT=3101
+EXPOSE 3101
+
+CMD ["node", "index.js"]
