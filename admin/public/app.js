@@ -161,6 +161,7 @@
       else if (tab === 'channels') loadChannels();
       else if (tab === 'clones') loadClones();
       else if (tab === 'license') loadLicense();
+      else if (tab === 'create') loadCreate();
       else if (tab === 'settings') loadSettings();
     });
   });
@@ -837,6 +838,109 @@
         showMsg(d.required ? '🟢 License Required ON ho gaya.' : '🔴 License Required OFF ho gaya.', 'ok');
         loadLicense();
       }).catch(function (err) { showMsg(err.message, 'error'); });
+  });
+
+
+  // ---------- auto create ----------
+  var crFormOn = true, crCreateOn = false;
+  function paintCreate(d) {
+    var st = d.stats || {};
+    crFormOn = !!st.formFillOn;
+    crCreateOn = !!st.autoCreateOn;
+    $('cr-form-status').textContent = crFormOn ? '🟢 ON — user panel me button dikh raha hai' : '🔴 OFF — button chhupa hai, form run band';
+    $('cr-form-btn').textContent = crFormOn ? 'Form Fill OFF karo' : 'Form Fill ON karo';
+    $('cr-create-status').textContent = crCreateOn ? '🟢 ON — user panel me button dikh raha hai' : '🔴 OFF — button chhupa hai (default)';
+    $('cr-create-btn').textContent = crCreateOn ? 'Auto Create OFF karo' : 'Auto Create ON karo';
+    $('cr-stats').textContent = 'Sites: ' + (st.sites || 0) + ' (taiyaar ' + (st.readySites || 0) + ') | Account runs: ' +
+      (st.runs || 0) + ' (✅ ' + (st.okRuns || 0) + ' bane)';
+    var sites = d.sites || [];
+    $('cr-sites').innerHTML = sites.length ? sites.map(function (s) {
+      return '<div class="settings-row"><div><div class="key">' + (s.active ? '✅' : '❌') + ' ' + escapeHtml(s.name) +
+        ' — ' + (s.ready ? 'taiyaar (' + escapeHtml(s.steps) + ' steps)' : 'setup baki hai') + '</div>' +
+        '<div class="val">' + escapeHtml(s.url) + '</div></div>' +
+        '<span><button class="btn btn-secondary btn-small" data-cr-site-toggle="' + escapeHtml(s.id) + '" data-active="' + (s.active ? '1' : '0') + '">' +
+        (s.active ? 'Band Karo' : 'Chalu Karo') + '</button> ' +
+        '<button class="btn btn-danger btn-small" data-cr-site-del="' + escapeHtml(s.id) + '">🗑 Delete</button></span></div>';
+    }).join('') : '<p class="empty">Abhi koi site nahi hai. Pehli site add karke Telegram se setup karo.</p>';
+    $('cr-sites').querySelectorAll('[data-cr-site-toggle]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        api('/api/create/sites/' + btn.getAttribute('data-cr-site-toggle') + '/active', {
+          method: 'POST', body: JSON.stringify({ active: btn.getAttribute('data-active') !== '1' }),
+        }).then(paintCreate).catch(function (err) { showMsg(err.message, 'error'); });
+      });
+    });
+    $('cr-sites').querySelectorAll('[data-cr-site-del]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!window.confirm('Site delete kar dun? Setup flow bhi mit jayega.')) return;
+        api('/api/create/sites/' + btn.getAttribute('data-cr-site-del'), { method: 'DELETE' })
+          .then(paintCreate).catch(function (err) { showMsg(err.message, 'error'); });
+      });
+    });
+    var em = d.email || {};
+    $('cr-email-status').textContent = em.configured
+      ? '✅ Set hai — ' + (em.base || '') + ' | key ' + (em.keyMasked || '')
+      : '❌ Set nahi hai — base URL + API key dalo';
+    if (document.activeElement !== $('cr-email-base')) $('cr-email-base').value = em.base || '';
+    if (document.activeElement !== $('cr-email-new-path')) $('cr-email-new-path').value = em.newPath || '/v1/email/new';
+    if (document.activeElement !== $('cr-email-code-path')) $('cr-email-code-path').value = em.codePath || '/v1/email/code';
+    $('cr-email-auth').value = em.auth || 'x-api-key';
+    var runs = d.runs || [];
+    $('cr-runs').innerHTML = runs.length ? runs.map(function (r) {
+      var icon = r.status === 'success' ? '✅' : (r.status === 'running' ? '⏳' : '❌');
+      return '<div class="settings-row"><div><div class="key">' + icon + ' ' + escapeHtml(r.site_name || '(site delete)') +
+        ' — ' + escapeHtml(r.tg_name || 'User') + (r.tg_username ? ' @' + escapeHtml(r.tg_username) : '') +
+        ' (' + escapeHtml(r.user_telegram_id) + ')</div>' +
+        '<div class="val">' + escapeHtml(String(r.created_at || '').slice(0, 16)) +
+        (r.username ? ' | @' + escapeHtml(r.username) : '') + (r.email ? ' | ' + escapeHtml(r.email) : '') +
+        '</div></div></div>';
+    }).join('') : '<p class="empty">Abhi koi account run nahi hua.</p>';
+  }
+  function loadCreate() {
+    api('/api/create').then(paintCreate).catch(function (err) { showMsg(err.message, 'error'); });
+  }
+  $('cr-form-btn').addEventListener('click', function () {
+    if (crFormOn && !window.confirm('Form Fill OFF kar dun? User panel se button chhup jayega aur form run band ho jayega.')) return;
+    api('/api/create/toggles', { method: 'POST', body: JSON.stringify({ form_fill_on: !crFormOn }) })
+      .then(function (d) { paintCreate(d); showMsg(crFormOn ? '🟢 Form Fill ON ho gaya.' : '🔴 Form Fill OFF ho gaya.', 'ok'); })
+      .catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  $('cr-create-btn').addEventListener('click', function () {
+    api('/api/create/toggles', { method: 'POST', body: JSON.stringify({ auto_create_on: !crCreateOn }) })
+      .then(function (d) { paintCreate(d); showMsg(crCreateOn ? '🟢 Auto Create ON ho gaya — user ko button dikhega.' : '🔴 Auto Create OFF ho gaya — button chhup gaya.', 'ok'); })
+      .catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  $('cr-site-add-btn').addEventListener('click', function () {
+    var name = $('cr-site-name').value.trim();
+    var url = $('cr-site-url').value.trim();
+    if (!name || !url) { showMsg('Site ka naam aur signup link dono dalo.', 'error'); return; }
+    api('/api/create/sites', { method: 'POST', body: JSON.stringify({ name: name, url: url }) })
+      .then(function (d) {
+        $('cr-site-name').value = ''; $('cr-site-url').value = '';
+        paintCreate(d);
+        showMsg('✅ Site add ho gayi. Ab Telegram me /admin → 🆕 Auto Create → 🌐 Sites se setup karo.', 'ok');
+      }).catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  $('cr-email-save-btn').addEventListener('click', function () {
+    api('/api/create/email', { method: 'POST', body: JSON.stringify({
+      email_api_base: $('cr-email-base').value.trim(),
+      email_api_key: $('cr-email-key').value.trim(),
+      email_api_new_path: $('cr-email-new-path').value.trim(),
+      email_api_code_path: $('cr-email-code-path').value.trim(),
+      email_api_auth: $('cr-email-auth').value,
+    }) }).then(function (d) {
+      $('cr-email-key').value = '';
+      paintCreate(d);
+      showMsg('✅ Email API save ho gayi. Ab Test Karo dabao.', 'ok');
+    }).catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  $('cr-email-test-btn').addEventListener('click', function () {
+    $('cr-email-test-result').textContent = '🧪 Test kar raha hoon…';
+    api('/api/create/email/test', { method: 'POST', body: '{}' })
+      .then(function (d) {
+        $('cr-email-test-result').textContent = d.ok
+          ? '✅ Email API chal rahi hai — email mila: ' + d.email + ' (' + d.ms + 'ms). Code padhna asli run me check hoga.'
+          : '❌ Test fail: ' + (d.error || 'unknown');
+      }).catch(function (err) { $('cr-email-test-result').textContent = '❌ Test fail: ' + err.message; });
   });
 
   // ---------- settings: token / admin id / password ----------

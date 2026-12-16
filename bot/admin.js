@@ -49,6 +49,7 @@ function menuKeyboard() {
     [cbtn('📣 Channels', 'adm:channels')],
     [cbtn('🤖 Clone Bots', 'adm:clones')],
     [cbtn('🎫 License', 'adm:license')],
+    [cbtn('🆕 Auto Create', 'cradm:menu')],
     [cbtn(config.get('CHROMIUM_DISABLED') === '1' ? '🚫 Browser: OFF' : '🌐 Browser: ON', 'adm:chromiumtoggle:menu')],
     [cbtn(config.get('USER_PANEL') === '0' ? '🔴 User Panel: OFF' : '🟢 User Panel: ON', 'adm:userpaneltoggle')],
   ]);

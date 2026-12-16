@@ -13,6 +13,8 @@
 const { Telegraf, Markup } = require('telegraf');
 const { HttpsProxyAgent } = require('https-proxy-agent');
 const { setupAdmin } = require('./admin');
+const { setupCreate } = require('./create');
+const createSites = require('../src/create-sites');
 const db = require('../src/db');
 const config = require('../src/config');
 const { t } = require('../src/i18n');
@@ -265,15 +267,19 @@ function referralLink(telegramId, username) {
 function mainMenuKeyboard() {
   // Colourful buttons (Bot API 9.4 style: success=green, primary=blue,
   // danger=red) — user request 2026-12-15.
+  // Do mode (2026-12-16, Arbaz ki design): Form Fill (🚀 Start, default
+  // ON) aur Auto Create Account (default OFF). Admin panel se jo mode
+  // OFF hai uska button user ko bilkul nahi dikhta.
   const btn = (text, style) => ({ text, style });
+  const rows = [];
+  if (createSites.formFillOn()) rows.push([btn('🚀 Start', 'success')]);
+  if (createSites.autoCreateOn()) rows.push([btn('🆕 Auto Create Account', 'success')]);
+  rows.push([btn('💰 Wallet', 'primary'), btn('🎁 Daily Bonus', 'success')]);
+  rows.push([btn('🤝 Refer & Earn', 'primary'), btn('🏆 Winners', 'success')]);
+  rows.push([btn('⚙️ Set Proxy', 'danger')]);
   return {
     reply_markup: {
-      keyboard: [
-        [btn('🚀 Start', 'success')],
-        [btn('💰 Wallet', 'primary'), btn('🎁 Daily Bonus', 'success')],
-        [btn('🤝 Refer & Earn', 'primary'), btn('🏆 Winners', 'success')],
-        [btn('⚙️ Set Proxy', 'danger')],
-      ],
+      keyboard: rows,
       resize_keyboard: true,
       is_persistent: true,
     },
@@ -403,6 +409,10 @@ function createBot(token) {
     return next();
   });
   setupAdmin(bot);
+  // Auto Create Account mode (2026-12-16): user button + admin setup +
+  // Email API. Iska text handler OTP/phone handler se pehle chalta hai,
+  // taaki engine ke sawal ke jawab number/OTP na samjhe jayein.
+  setupCreate(bot, { mainMenuKeyboard, isAdminUser });
 
   // Multi-form (2026-12-15): ek active form = seedha bharo. Ek se zyada
   // active = user ko choose karne do. Admin Forms panel se add/activate.
@@ -1393,6 +1403,13 @@ function createBot(token) {
           await markGatePassed(from.id);
         }
       }
+      // Form Fill mode OFF (2026-12-16): admin ne band kiya ho to form
+      // run nahi hoga, button bhi menu me nahi dikhta. Admin exempt hai
+      // taaki wo test kar sake.
+      if (!isAdminUser(from.id) && !createSites.formFillOn()) {
+        await ctx.reply('📝 Form Fill abhi band hai. Admin chalu karega tab button dikhega.', mainMenuKeyboard());
+        return;
+      }
       // License Required gate (2026-12-16): toggle ON ho aur valid
       // license na ho to run yahin rukta hai — point bhi nahi katta.
       // Toggle OFF (default) par kuch nahi rukta. Admin hamesha exempt.
@@ -1555,4 +1572,4 @@ async function restartMainBot(newToken) {
   return true;
 }
 
-module.exports = { startBot, restartMainBot, createBot };
+module.exports = { startBot, restartMainBot, createBot, mainMenuKeyboard };

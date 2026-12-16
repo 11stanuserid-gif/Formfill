@@ -168,6 +168,7 @@
     <button class="nav-btn" data-tab="channels">📣 Channels</button>
     <button class="nav-btn" data-tab="clones">🤖 Clone Bots</button>
     <button class="nav-btn" data-tab="license">🎫 License</button>
+    <button class="nav-btn" data-tab="create">🆕 Auto Create</button>
     <button class="nav-btn" data-tab="settings">⚙️ Settings</button>
     <div class="spacer"></div>
     <button class="btn btn-secondary btn-small logout" id="logout-btn">Logout</button>
@@ -472,6 +473,53 @@
       <div class="card">
         <h3>📋 License Keys</h3>
         <div id="lic-list">Loading…</div>
+      </div>
+    </section>
+
+    <!-- Auto Create -->
+    <section class="tab" id="tab-create">
+      <h2>🆕 Auto Create Account</h2>
+      <p class="hint">Ek hi bot, do mode. Jo mode OFF hai uska button user ko bilkul nahi dikhega. Har site ka setup sirf admin ek martaba Telegram se karta hai (/admin → 🆕 Auto Create → ➕ Nayi Site Setup) — bot page dekh kar mangega, kaunsa button dabana hai tum chunoge. Uske baad bot bina poochhe account banayega.</p>
+      <div class="card">
+        <h3>Mode ON/OFF</h3>
+        <div class="settings-row"><div><div class="key">📝 Form Fill</div><div class="val" id="cr-form-status">—</div></div><button class="btn btn-secondary btn-small" id="cr-form-btn">—</button></div>
+        <div class="settings-row"><div><div class="key">🆕 Auto Create Account</div><div class="val" id="cr-create-status">—</div></div><button class="btn btn-secondary btn-small" id="cr-create-btn">—</button></div>
+        <div class="settings-row"><div><div class="key">Halat</div><div class="val" id="cr-stats">—</div></div></div>
+      </div>
+      <div class="card">
+        <h3>🌐 Sites</h3>
+        <div id="cr-sites">Loading…</div>
+        <h3 style="margin-top:16px;">➕ Site Add Karo</h3>
+        <p class="hint">Site yahan add kar sakte ho, lekin setup Telegram se hoga: /admin → 🆕 Auto Create → 🌐 Sites → site → 🛠 Setup Karo.</p>
+        <div class="form-grid">
+          <div><label for="cr-site-name">Site ka naam</label><input type="text" id="cr-site-name" placeholder="TestGram"></div>
+          <div><label for="cr-site-url">Signup link</label><input type="text" id="cr-site-url" placeholder="https://example.com/signup"></div>
+        </div>
+        <div class="btn-row"><button class="btn" id="cr-site-add-btn">➕ Site Add Karo</button></div>
+      </div>
+      <div class="card">
+        <h3>📧 Email API</h3>
+        <p class="hint">Account creation me email bot yahi se khud lega, OTP/code bhi yahi se padhega. Khaali field = koi change nahi. Key masked dikhti hai.</p>
+        <div class="settings-row"><div><div class="key">Halat</div><div class="val" id="cr-email-status">—</div></div><button class="btn btn-secondary btn-small" id="cr-email-test-btn">🧪 Test Karo</button></div>
+        <div class="form-grid">
+          <div><label for="cr-email-base">Base URL</label><input type="text" id="cr-email-base" placeholder="https://email.example.com"></div>
+          <div><label for="cr-email-key">API Key</label><input type="password" id="cr-email-key" placeholder="Nayi key (khaali = purani rahegi)" autocomplete="off"></div>
+          <div><label for="cr-email-new-path">Email lene ka endpoint</label><input type="text" id="cr-email-new-path" placeholder="/v1/email/new"></div>
+          <div><label for="cr-email-code-path">Code padhne ka endpoint</label><input type="text" id="cr-email-code-path" placeholder="/v1/email/code"></div>
+          <div><label for="cr-email-auth">Key bhejne ka tareeka</label>
+            <select id="cr-email-auth">
+              <option value="x-api-key">X-API-Key header</option>
+              <option value="bearer">Authorization Bearer</option>
+              <option value="none">Koi key nahi</option>
+            </select>
+          </div>
+        </div>
+        <div class="btn-row"><button class="btn" id="cr-email-save-btn">💾 Email API Save Karo</button></div>
+        <p class="val" id="cr-email-test-result" style="margin-top:10px;"></p>
+      </div>
+      <div class="card">
+        <h3>🧾 Hisaab — kisne kab account banaya</h3>
+        <div id="cr-runs">Loading…</div>
       </div>
     </section>
 

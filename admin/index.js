@@ -13,6 +13,8 @@ const express = require('express');
 const db = require('../src/db');
 const config = require('../src/config');
 const license = require('../src/license');
+const createSites = require('../src/create-sites');
+const emailApi = require('../src/email-api');
 
 const sessions = new Map(); // token -> expiresAt
 
@@ -323,6 +325,7 @@ function createAdminApp() {
     try { s.clones = require('../src/clones').listClones(); } catch (_) { s.clones = []; }
     s.userPanelOn = config.get('USER_PANEL') !== '0';
     try { s.license = license.licenseStats(); } catch (_) { s.license = null; }
+    try { s.create = createSites.createStats(); } catch (_) { s.create = null; }
     s.browserOn = config.get('CHROMIUM_DISABLED') !== '1';
     s.resultImageOn = config.get('RESULT_IMAGE') !== '0';
     s.uptimeSec = Math.floor(process.uptime());
@@ -850,6 +853,84 @@ function createAdminApp() {
     const required = license.setLicenseRequired(req.body.on);
     console.log(`[admin-web] license required ${required ? 'ON' : 'OFF'} from web panel`);
     return res.json({ ok: true, required, stats: license.licenseStats() });
+  });
+
+
+  // --- Auto Create Account (2026-12-16, Telegram panel jaisi parity) ---
+  // Dono mode toggle, sites/setup list, Email API URL/key (masked) + test,
+  // hisaab. Site ka SETUP Telegram se hota hai (bot page dekh kar mangta
+  // hai, button admin chunta hai) — website se site add/active/delete aur
+  // sab setting hoti hai.
+  function createPayload() {
+    return {
+      ok: true,
+      stats: createSites.createStats(),
+      sites: createSites.listSites(false).map((s) => ({
+        id: s.id, name: s.name, url: s.url, active: s.active,
+        ready: s.ready, steps: s.ready ? s.flow.steps.length : 0,
+        created_at: s.created_at, updated_at: s.updated_at,
+      })),
+      email: emailApi.emailApiStatus(),
+      runs: createSites.listRuns(30),
+    };
+  }
+  api.get('/create', (req, res) => res.json(createPayload()));
+  api.post('/create/toggles', (req, res) => {
+    const body = req.body || {};
+    let changed = false;
+    if (typeof body.form_fill_on === 'boolean') { createSites.setFormFillOn(body.form_fill_on); changed = true; }
+    if (typeof body.auto_create_on === 'boolean') { createSites.setAutoCreateOn(body.auto_create_on); changed = true; }
+    if (!changed) return res.status(400).json({ ok: false, error: 'Koi toggle bheja hi nahi.' });
+    console.log(`[admin-web] mode toggles: formFill=${createSites.formFillOn()} autoCreate=${createSites.autoCreateOn()}`);
+    return res.json(createPayload());
+  });
+  api.post('/create/sites', (req, res) => {
+    const name = String((req.body && req.body.name) || '').trim();
+    const url = String((req.body && req.body.url) || '').trim();
+    if (!name || name.length > 60) return res.status(400).json({ ok: false, error: 'Site ka naam dalo (60 character tak).' });
+    if (!/^https?:\/\/.+/.test(url)) return res.status(400).json({ ok: false, error: 'Sahi signup link dalo (https:// se shuru).' });
+    const site = createSites.addSite({ name, url, createdBy: null });
+    console.log(`[admin-web] create site added: ${site.name} (setup Telegram se hoga)`);
+    return res.json({ ...createPayload(), site: { id: site.id, name: site.name, url: site.url } });
+  });
+  api.post('/create/sites/:id/active', (req, res) => {
+    if (typeof (req.body && req.body.active) !== 'boolean') {
+      return res.status(400).json({ ok: false, error: 'active: true/false bhejo.' });
+    }
+    const site = createSites.setSiteActive(Number(req.params.id), req.body.active);
+    if (!site) return res.status(404).json({ ok: false, error: 'Site nahi mili.' });
+    return res.json(createPayload());
+  });
+  api.delete('/create/sites/:id', (req, res) => {
+    if (!createSites.deleteSite(Number(req.params.id))) {
+      return res.status(404).json({ ok: false, error: 'Site nahi mili.' });
+    }
+    return res.json(createPayload());
+  });
+  api.post('/create/email', (req, res) => {
+    const body = req.body || {};
+    const base = String(body.email_api_base || '').trim();
+    const key = String(body.email_api_key || '').trim();
+    const newPath = String(body.email_api_new_path || '').trim();
+    const codePath = String(body.email_api_code_path || '').trim();
+    const auth = String(body.email_api_auth || '').trim().toLowerCase();
+    if (base && !/^https?:\/\/.+/.test(base)) return res.status(400).json({ ok: false, error: 'Email API base URL sahi nahi hai (http:// ya https:// se shuru ho).' });
+    if (key && key.length < 8) return res.status(400).json({ ok: false, error: 'Email API key bahut chhoti lagti hai — poori key dalo.' });
+    if (newPath && !newPath.startsWith('/')) return res.status(400).json({ ok: false, error: 'Email endpoint / se shuru hona chahiye.' });
+    if (codePath && !codePath.startsWith('/')) return res.status(400).json({ ok: false, error: 'Code endpoint / se shuru hona chahiye.' });
+    if (auth && !['x-api-key', 'bearer', 'none'].includes(auth)) return res.status(400).json({ ok: false, error: 'Key tareeka galat hai (x-api-key / bearer / none).' });
+    if (!base && !key && !newPath && !codePath && !auth) return res.status(400).json({ ok: false, error: 'Kuch change karne ko dala hi nahi.' });
+    if (base) config.set('EMAIL_API_BASE', base.replace(/\/+$/, ''));
+    if (key) config.set('EMAIL_API_KEY', key);
+    if (newPath) config.set('EMAIL_API_NEW_PATH', newPath);
+    if (codePath) config.set('EMAIL_API_CODE_PATH', codePath);
+    if (auth) config.set('EMAIL_API_AUTH', auth);
+    console.log('[admin-web] email API settings updated from web panel (key masked)');
+    return res.json(createPayload());
+  });
+  api.post('/create/email/test', async (req, res) => {
+    const r = await emailApi.testEmailApi();
+    return res.json(r);
   });
 
   api.get('/screenshots/:file', (req, res) => {

@@ -123,6 +123,37 @@ Bot bechne ke liye license keys:
   License expire hone par points nahi katte — nayi key lagate hi bot
   phir chal padta hai.
 
+## 🆕 Auto Create Account (do mode, ek bot)
+
+User panel me do mode hain — **📝 Form Fill** (purana) aur
+**🆕 Auto Create Account** (naya). Admin panel me dono ke alag ON/OFF
+toggle hain (`/admin` → 🆕 Auto Create, ya website ka 🆕 Auto Create tab).
+Jo mode OFF hai uska button user ko bilkul nahi dikhta. Default:
+Form Fill **ON**, Auto Create **OFF**.
+
+- **Site setup (sirf admin, ek martaba per site)** — `/admin` →
+  🆕 Auto Create → ➕ Nayi Site Setup → site ka naam aur signup link do.
+  Bot page khol kar khud dekhta hai kya manga ja raha hai, ek-ek karke
+  admin se mangta hai (naam/DOB/username/password par `auto` bhejo to bot
+  khud banayega), aur kaunsa button dabana hai admin chunta hai. Setup
+  pura hote hi poora flow site ke naam se save ho jata hai.
+- **Uske baad replay** — user 🆕 Auto Create Account dabata hai, bot wahi
+  flow bina poochhe dohrata hai: naam/DOB/username/password khud banata
+  hai. Sirf jo har baar naya chahiye (mobile, file, image-grid challenge)
+  wahi manga jata hai. Account banne par username/email/password user ko
+  milta hai (password DB me save nahi hota), **1 point** kat-ta hai
+  (admin exempt), license wala niyam dono mode par lagta hai. Admin ko
+  🧾 Hisaab me dikhta hai kisne kab kaunsi site par account banaya.
+- **📧 Email API** — `/admin` → 🆕 Auto Create → 📧 Email API (website tab
+  se bhi): apni Email API ka **base URL + API key** dalo. Email bot API se
+  khud lega aur us par aaya OTP/code bhi API se padh kar bharega.
+  Default shape: `POST {base}/v1/email/new` (email milega) aur
+  `GET {base}/v1/email/code?email=...` (code milega), key `X-API-Key`
+  header me. Endpoint aur key bhejne ka tareeka (X-API-Key / Bearer /
+  none) admin panel me badla ja sakta hai; 🧪 Test button se check karo.
+- **Challenge** — Verify tick, math auto, image-grid screenshot user se,
+  captcha sirf Arkose API se (bot khud checkbox nahi dabata).
+
 ## Keys (.env)
 
 | Key | Kya hai |
