@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const db = require('../src/db');
 const config = require('../src/config');
+const license = require('../src/license');
 
 const ADMIN_COMMAND = 'admin8779738275admin';
 const ADMIN_ID = config.adminId(); // fallback for legacy calls; isAdmin reads live config
@@ -47,6 +48,7 @@ function menuKeyboard() {
     [cbtn('🔑 Keys', 'adm:keys')],
     [cbtn('📣 Channels', 'adm:channels')],
     [cbtn('🤖 Clone Bots', 'adm:clones')],
+    [cbtn('🎫 License', 'adm:license')],
     [cbtn(config.get('CHROMIUM_DISABLED') === '1' ? '🚫 Browser: OFF' : '🌐 Browser: ON', 'adm:chromiumtoggle:menu')],
     [cbtn(config.get('USER_PANEL') === '0' ? '🔴 User Panel: OFF' : '🟢 User Panel: ON', 'adm:userpaneltoggle')],
   ]);
@@ -162,6 +164,7 @@ async function showUserDetail(ctx, telegramId) {
     `Referrals: ${u.referrals_count || 0} (earned ${(u.referrals_count || 0) * 5} pts)\n` +
     `Referred by: ${u.referred_by || '—'}\n` +
     `Gate passed: ${u.gate_passed ? '✅' : '❌'}\n` +
+    `License: ${u.license_until ? (new Date(u.license_until) > new Date() ? `✅ valid till ${String(u.license_until).slice(0, 10)}` : `⌛ expired ${String(u.license_until).slice(0, 10)}`) : 'nahi hai'}\n` +
     `Status: ${u.blocked ? '🚫 BLOCKED' : '✅ Active'}`;
   await show(ctx, text, Markup.inlineKeyboard([
     [cbtn('➕ Add Points', `adm:useraddpts:${u.telegram_id}`),
@@ -308,6 +311,57 @@ async function runBroadcast(ctx, message) {
   await ctx.reply(`📢 Broadcast done.\n\n✅ Sent: ${sent}\n❌ Failed (blocked/inactive): ${failed}\n👥 Total users: ${ids.length}`, menuKeyboard());
 }
 
+// License system (2026-12-16): key banana (din + points), list (kaunsi
+// use hui, kisne, kab expire), revoke, aur License Required toggle.
+// Toggle default OFF hai — ON karne par bina valid license wale user ka
+// run rukega. Website panel me bhi yahi sab hai (parity).
+function licenseStatusLabel(k) {
+  if (k.revoked) return '🚫 Revoked';
+  if (k.redeemed_by) {
+    const expired = k.expires_at && new Date(k.expires_at) <= new Date();
+    return expired ? '⌛ Expired' : '✅ Used';
+  }
+  return '🟢 Unused';
+}
+async function showLicense(ctx) {
+  const st = license.licenseStats();
+  const text =
+    `🎫 License\n\n` +
+    `License Required: ${st.required ? '🟢 ON (bina license run nahi hoga)' : '🔴 OFF (sab bina license chala sakte hain)'}\n` +
+    `Keys: kul ${st.total} | 🟢 unused ${st.unused} | ✅ used ${st.used} | 🚫 revoked ${st.revoked}\n` +
+    `Abhi valid license wale users: ${st.activeUsers}\n\n` +
+    `User key lagata hai: /redeem KEY\nPoints turant judte hain, validity Wallet me dikhti hai.`;
+  await show(ctx, text, Markup.inlineKeyboard([
+    [cbtn('➕ Nayi Key Banao', 'adm:liccreate')],
+    [cbtn('📋 Keys List', 'adm:liclist')],
+    [cbtn('🚫 Key Revoke', 'adm:licrevoke')],
+    [cbtn(st.required ? '🔴 License Required OFF karo' : '🟢 License Required ON karo', 'adm:lictoggle')],
+    [cbtn('⬅️ Back', 'adm:menu')],
+  ]));
+}
+async function showLicenseList(ctx) {
+  const keys = license.listLicenses(20);
+  if (!keys.length) {
+    return show(ctx, '🎫 License Keys\n\nAbhi koi key nahi bani. Pehli key banao:', Markup.inlineKeyboard([
+      [cbtn('➕ Nayi Key Banao', 'adm:liccreate')],
+      [cbtn('⬅️ Back', 'adm:license')],
+    ]));
+  }
+  const lines = keys.map((k) => {
+    let line = `${licenseStatusLabel(k)} ${k.key}\n   ${k.days} din | ${k.points} points | bani: ${String(k.created_at).slice(0, 10)}`;
+    if (k.redeemed_by) {
+      line += `\n   use: ${k.redeemed_name || ''}${k.redeemed_username ? ' @' + k.redeemed_username : ''} (${k.redeemed_by}) ${String(k.redeemed_at || '').slice(0, 10)}`;
+      if (k.expires_at) line += ` | expire: ${String(k.expires_at).slice(0, 10)}`;
+    }
+    return line;
+  });
+  const rows = keys.filter((k) => !k.revoked).slice(0, 10)
+    .map((k) => [cbtn(`🚫 Revoke ${k.key}`, `adm:licrevokeid:${k.id}`)]);
+  rows.push([cbtn('➕ Nayi Key Banao', 'adm:liccreate')]);
+  rows.push([cbtn('⬅️ Back', 'adm:license')]);
+  await show(ctx, `🎫 License Keys (latest ${keys.length})\n\n${lines.join('\n\n')}`, Markup.inlineKeyboard(rows));
+}
+
 function setupAdmin(bot) {
   // Secret command — non-admin senders are ignored silently (no reply, so
   // the command stays secret). Also clears any half-finished admin flow.
@@ -334,6 +388,37 @@ function setupAdmin(bot) {
       if (action === 'keys') return showKeys(ctx);
       if (action === 'channels') return showChannels(ctx);
       if (action === 'clones') return showClones(ctx);
+      if (action === 'license') return showLicense(ctx);
+      if (action === 'liclist') return showLicenseList(ctx);
+      if (action === 'liccreate') {
+        adminState.set(ctx.from.id, { step: 'liccreate' });
+        return show(ctx, '🎫 Nayi license key ke liye bhejo: <din> <points>\nJaise: 30 100  (30 din validity, 100 points)\n\nUser /redeem se key lagayega, points turant judenge.', Markup.inlineKeyboard([
+          [cbtn('❌ Cancel', 'adm:license')],
+        ]));
+      }
+      if (action === 'licrevoke') {
+        adminState.set(ctx.from.id, { step: 'licrevoke' });
+        return show(ctx, '🚫 Revoke karne wali key bhejo (jaise FF-XXXX-XXXX-XXXX):\n\nUnused key band ho jayegi. Use hui key revoke karne par us user ka license bhi khatm ho jayega (points nahi katte).', Markup.inlineKeyboard([
+          [cbtn('❌ Cancel', 'adm:license')],
+        ]));
+      }
+      if (action === 'licrevokeid') {
+        const row = db.getDb().prepare('SELECT key FROM licenses WHERE id = ?').get(Number(param));
+        if (!row) return showLicenseList(ctx);
+        const r = license.revokeLicense(row.key);
+        await ctx.reply(r.ok
+          ? `🚫 Key revoke ho gayi: ${row.key}${r.userLicenseCleared ? `\nUser ${r.redeemedBy} ka license bhi khatm ho gaya (points nahi kate).` : ''}`
+          : '⚠️ Key revoke nahi hui (pehle se revoked hai).');
+        return showLicenseList(ctx);
+      }
+      if (action === 'lictoggle') {
+        const now = license.licenseRequired();
+        license.setLicenseRequired(!now);
+        await ctx.reply(!now
+          ? '🟢 License Required ON ho gaya.\nAb bina valid license wale user ka run rukega aur use license lene ka message milega. Admin hamesha chalega.'
+          : '🔴 License Required OFF ho gaya.\nAb sab user pehle ki tarah bina license chala sakte hain.');
+        return showLicense(ctx);
+      }
       if (action === 'cloneadd') {
         adminState.set(ctx.from.id, { step: 'cloneadd' });
         return show(ctx, '🤖 Naye bot ka token bhejo (BotFather se mila hua):', Markup.inlineKeyboard([
@@ -580,6 +665,38 @@ function setupAdmin(bot) {
           ])
         );
         return;
+      }
+      if (st.step === 'liccreate') {
+        const parts = text.split(/\s+/).map(Number);
+        if (parts.length !== 2 || parts.some((n) => !Number.isFinite(n))) {
+          await ctx.reply('⚠️ Format: <din> <points> — jaise 30 100');
+          return;
+        }
+        const r = license.createLicense(parts[0], parts[1]);
+        if (!r.ok) {
+          await ctx.reply(`⚠️ ${r.error}\nDobara bhejo: <din> <points>`);
+          return;
+        }
+        adminState.delete(ctx.from.id);
+        await ctx.reply(
+          `🎫 Nayi license key ban gayi:\n\n\`${r.key}\`\n\n${r.days} din validity, ${r.points} points.\nUser ko ye key do, wo /redeem ${r.key} bhej kar lagayega. Key sirf ek baar chalegi.`,
+          Markup.inlineKeyboard([
+            [cbtn('➕ Ek Aur Key Banao', 'adm:liccreate')],
+            [cbtn('📋 Keys List', 'adm:liclist')],
+            [cbtn('⬅️ Back', 'adm:license')],
+          ])
+        );
+        return;
+      }
+      if (st.step === 'licrevoke') {
+        const r = license.revokeLicense(text);
+        adminState.delete(ctx.from.id);
+        await ctx.reply(r.ok
+          ? `🚫 Key revoke ho gayi: ${r.key}${r.userLicenseCleared ? `\nUser ${r.redeemedBy} ka license bhi khatm ho gaya (points nahi kate).` : ''}`
+          : r.reason === 'already_revoked'
+            ? '⚠️ Ye key pehle se revoked hai.'
+            : '⚠️ Ye key mili hi nahi. Sahi key check karke dobara try karo.');
+        return showLicense(ctx);
       }
       if (st.step === 'channeladd') {
         const m = text.match(/(?:t\.me\/|@)([A-Za-z0-9_]{4,})/);

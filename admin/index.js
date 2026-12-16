@@ -12,6 +12,7 @@ const path = require('path');
 const express = require('express');
 const db = require('../src/db');
 const config = require('../src/config');
+const license = require('../src/license');
 
 const sessions = new Map(); // token -> expiresAt
 
@@ -321,6 +322,7 @@ function createAdminApp() {
     s.channels = getChannels().length;
     try { s.clones = require('../src/clones').listClones(); } catch (_) { s.clones = []; }
     s.userPanelOn = config.get('USER_PANEL') !== '0';
+    try { s.license = license.licenseStats(); } catch (_) { s.license = null; }
     s.browserOn = config.get('CHROMIUM_DISABLED') !== '1';
     s.resultImageOn = config.get('RESULT_IMAGE') !== '0';
     s.uptimeSec = Math.floor(process.uptime());
@@ -807,6 +809,47 @@ function createAdminApp() {
     }
     console.log(`[admin-web] clone bot stopped from web panel: @${username}`);
     return res.json({ ok: true, clones: require('../src/clones').listClones() });
+  });
+
+  // --- License system (2026-12-16, Telegram panel jaisi parity) ---
+  // Key banana (din + points), list, revoke, License Required toggle.
+  // Toggle default OFF — ON karne par bina valid license run rukega.
+  api.get('/licenses', (req, res) => {
+    return res.json({
+      ok: true,
+      required: license.licenseRequired(),
+      stats: license.licenseStats(),
+      licenses: license.listLicenses(100),
+    });
+  });
+  api.post('/licenses', (req, res) => {
+    const days = Number(req.body && req.body.days);
+    const points = Number(req.body && req.body.points);
+    const r = license.createLicense(days, points);
+    if (!r.ok) return res.status(400).json({ ok: false, error: r.error });
+    console.log(`[admin-web] license key created from web panel (${r.days} din, ${r.points} points)`);
+    return res.json({ ok: true, key: r.key, days: r.days, points: r.points, licenses: license.listLicenses(100), stats: license.licenseStats() });
+  });
+  api.post('/licenses/revoke', (req, res) => {
+    const key = String((req.body && req.body.key) || '').trim();
+    if (!key) return res.status(400).json({ ok: false, error: 'Revoke karne wali key dalo.' });
+    const r = license.revokeLicense(key);
+    if (!r.ok) {
+      return res.status(400).json({
+        ok: false,
+        error: r.reason === 'already_revoked' ? 'Ye key pehle se revoked hai.' : 'Ye key mili hi nahi.',
+      });
+    }
+    console.log('[admin-web] license key revoked from web panel');
+    return res.json({ ok: true, key: r.key, wasRedeemed: r.wasRedeemed, userLicenseCleared: r.userLicenseCleared, licenses: license.listLicenses(100), stats: license.licenseStats() });
+  });
+  api.post('/licenses/required', (req, res) => {
+    if (typeof (req.body && req.body.on) !== 'boolean') {
+      return res.status(400).json({ ok: false, error: 'on: true/false bhejo.' });
+    }
+    const required = license.setLicenseRequired(req.body.on);
+    console.log(`[admin-web] license required ${required ? 'ON' : 'OFF'} from web panel`);
+    return res.json({ ok: true, required, stats: license.licenseStats() });
   });
 
   api.get('/screenshots/:file', (req, res) => {

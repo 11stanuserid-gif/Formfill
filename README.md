@@ -103,6 +103,26 @@ Admin panel **bot ke andar hi** hai. Koi alag website kholne ki zaroorat nahi.
 - Admin ki ID badalni ho to `.env` mein `ADMIN_TELEGRAM_ID` badlo aur bot
   restart karo. Web admin panel backup ke liye waise hi chalta rehta hai.
 
+## 🎫 License System
+
+Bot bechne ke liye license keys:
+
+- **Admin key banata hai** — Telegram `/admin` → 🎫 License → ➕ Nayi Key
+  Banao, phir bhejo `<din> <points>` (jaise `30 100` = 30 din validity,
+  100 points). Website panel ke 🎫 License tab se bhi banti hai.
+- **User key lagata hai** — bot me `/redeem FF-XXXX-XXXX-XXXX` bheje.
+  Points turant jud jate hain, license ki expiry 💰 Wallet me dikhti hai.
+  Har key sirf **ek baar** chalti hai.
+- **Keys List** (Telegram + website dono) — kaunsi key unused hai, kaunsi
+  kisne kab use ki, kab expire hogi. **Revoke** se key band ho jati hai;
+  use hui key revoke karne par us user ka license bhi khatm ho jata hai
+  (points nahi katte).
+- **License Required toggle** (default **OFF**) — OFF par sab bina license
+  chala sakte hain. ON karne par bina valid license wale user ka run
+  rukega aur use license lene ka message milega. Admin hamesha exempt hai.
+  License expire hone par points nahi katte — nayi key lagate hi bot
+  phir chal padta hai.
+
 ## Keys (.env)
 
 | Key | Kya hai |

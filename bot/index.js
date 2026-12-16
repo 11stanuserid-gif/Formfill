@@ -17,6 +17,7 @@ const db = require('../src/db');
 const config = require('../src/config');
 const { t } = require('../src/i18n');
 const userLang = (id) => { try { const u = db.getUser(id); return (u && u.language) || 'en'; } catch (_) { return 'en'; } };
+const license = require('../src/license');
 const emailMod = require('../src/email');
 const userProxy = require('../src/user-proxy');
 const { runFillJob, getWinnersList } = require('../engine');
@@ -283,7 +284,19 @@ function walletText(u, telegramId) {
   const used = db.getDb().prepare(
     `SELECT COUNT(*) c FROM orders WHERE user_telegram_id = ? AND status IN ('waiting_otp','success')`
   ).get(telegramId).c;
-  return `💰 Wallet\n\nBalance: ${points} points\n1 point = 1 form fill (OTP request)\n\nPoints used: ${used}\nPoints earned from referrals: ${(u.referrals_count || 0) * POINTS_PER_REFERRAL}\nReferrals: ${u.referrals_count || 0}`;
+  // License expiry Wallet me dikhti hai (2026-12-16).
+  let licenseLine;
+  if (isAdminUser(telegramId)) licenseLine = '🔑 License: Admin (hamesha chalega)';
+  else if (u.license_until && new Date(u.license_until) > new Date()) {
+    licenseLine = `🔑 License valid till: ${String(u.license_until).slice(0, 10)}`;
+  } else if (u.license_until) {
+    licenseLine = `🔑 License expired on: ${String(u.license_until).slice(0, 10)} — nayi key ke liye /redeem karo`;
+  } else {
+    licenseLine = license.licenseRequired()
+      ? '🔑 License: nahi hai — admin se key lekar /redeem karo'
+      : '🔑 License: nahi hai (abhi zaroori nahi hai)';
+  }
+  return `💰 Wallet\n\nBalance: ${points} points\n1 point = 1 form fill (OTP request)\n${licenseLine}\n\nPoints used: ${used}\nPoints earned from referrals: ${(u.referrals_count || 0) * POINTS_PER_REFERRAL}\nReferrals: ${u.referrals_count || 0}`;
 }
 function referText(u, telegramId, username) {
   return `🤝 Refer & Earn\n\nYour referral link:\n${referralLink(telegramId, username)}\n\nShare it — when someone joins through your link and joins all the channels, you get +${POINTS_PER_REFERRAL} points.\n\nYour referrals: ${u.referrals_count || 0}\nPoints earned: ${(u.referrals_count || 0) * POINTS_PER_REFERRAL}`;
@@ -299,6 +312,9 @@ const activeJobs = new Map();
 // (after tapping "⚙️ Set Proxy"). The proxy is used ONLY for that
 // user's own requests — never for any other user.
 const proxyWaiters = new Set();
+// userId -> true while the user is expected to send a license key
+// (after /redeem with no key). Handled in the text handler below.
+const redeemWaiters = new Set();
 
 // Job queue for scale (2026-12-10): this VM can only run a limited number
 // of jobs at once. Since 2026-12-10 the engine shares ONE browser and each
@@ -931,6 +947,40 @@ function createBot(token) {
     await ctx.reply(`${walletText(u, from.id)}\n\n${referText(u, from.id, ctx.botInfo && ctx.botInfo.username)}`, mainMenuKeyboard());
   });
 
+  // License redeem (2026-12-16): /redeem KEY ya sirf /redeem (phir key
+  // bhejo). Points turant judte hain, validity Wallet me dikhti hai.
+  async function handleRedeem(ctx, rawKey) {
+    const from = ctx.from || {};
+    db.upsertUser({ telegram_id: from.id, username: from.username, first_name: from.first_name });
+    const lang = userLang(from.id);
+    const r = license.redeemLicense(from.id, rawKey);
+    if (!r.ok) {
+      const msg = r.reason === 'used' ? t(lang, 'redeemUsed')
+        : r.reason === 'revoked' ? t(lang, 'redeemRevoked')
+        : t(lang, 'redeemBad');
+      await ctx.reply(msg, mainMenuKeyboard());
+      return;
+    }
+    await ctx.reply(
+      `✅ License lag gaya!\n\n🔑 Validity: ${r.days} din (till ${r.untilDate})\n🪙 Points mile: +${r.points}\n💰 Balance: ${isAdminUser(from.id) ? 'Unlimited' : r.balance} points`,
+      mainMenuKeyboard()
+    );
+  }
+  bot.command('redeem', async (ctx) => {
+    const from = ctx.from || {};
+    if (!isAdminUser(from.id) && db.isBlocked(from.id)) {
+      await ctx.reply(t(userLang(from.id), 'blocked'));
+      return;
+    }
+    const key = (ctx.message.text.split(/\s+/)[1] || '').trim();
+    if (!key) {
+      redeemWaiters.add(from.id);
+      await ctx.reply(t(userLang(from.id), 'redeemAsk'), mainMenuKeyboard());
+      return;
+    }
+    await handleRedeem(ctx, key);
+  });
+
   // Daily bonus: +1 point per day (Asia/Kolkata date). One claim per day.
   async function claimDailyBonus(ctx) {
     const from = ctx.from || {};
@@ -1063,6 +1113,15 @@ function createBot(token) {
     if (!isAdminUser(ctx.from.id) && db.isBlocked(ctx.from.id)) {
       await ctx.reply('You are blocked from using this bot. Please contact the admin.');
       return;
+    }
+    // License key input: user ne /redeem kiya tha, ab key bhej raha hai.
+    // Menu button tap kare to waiter saaf karke aage badho.
+    if (redeemWaiters.has(ctx.from.id)) {
+      redeemWaiters.delete(ctx.from.id);
+      if (!/^(🚀|💰|🎁|🤝|🏆|⚙️)/.test(text)) {
+        await handleRedeem(ctx, text);
+        return;
+      }
     }
     // Reply-keyboard menu buttons (their tap sends the label as text).
     if (text === '💰 Wallet' || text === '📊 My Stats' || text === '📋 My Orders') {
@@ -1334,6 +1393,19 @@ function createBot(token) {
           await markGatePassed(from.id);
         }
       }
+      // License Required gate (2026-12-16): toggle ON ho aur valid
+      // license na ho to run yahin rukta hai — point bhi nahi katta.
+      // Toggle OFF (default) par kuch nahi rukta. Admin hamesha exempt.
+      if (!isAdminUser(from.id)) {
+        const lic = license.runBlocked(from.id);
+        if (lic.blocked) {
+          await ctx.reply(
+            t(userLang(from.id), lic.reason === 'expired' ? 'licenseExpired' : 'licenseRequired'),
+            mainMenuKeyboard()
+          );
+          return;
+        }
+      }
       // Per-user daily cap (2026-12-15): max 10 form fills per user per
       // day (admin exempt) — abuse protection for the points system.
       if (!isAdminUser(from.id) && db.countUserOrdersToday(from.id) >= 10) {
@@ -1483,4 +1555,4 @@ async function restartMainBot(newToken) {
   return true;
 }
 
-module.exports = { startBot, restartMainBot };
+module.exports = { startBot, restartMainBot, createBot };

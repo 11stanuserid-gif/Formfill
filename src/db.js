@@ -58,6 +58,17 @@ function getDb() {
       key TEXT PRIMARY KEY,
       value TEXT
     );
+    CREATE TABLE IF NOT EXISTS licenses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      key TEXT NOT NULL UNIQUE,
+      days INTEGER NOT NULL DEFAULT 0,
+      points INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      redeemed_by INTEGER,
+      redeemed_at TEXT,
+      expires_at TEXT,
+      revoked INTEGER NOT NULL DEFAULT 0
+    );
   `);
   // Migration: OTP request/verify endpoint columns (added 2026-12-09).
   // The old otp_url column stays for compatibility — never dropped.
@@ -95,6 +106,11 @@ function getDb() {
   if (!userCols.includes('language')) db.exec("ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'en';");
   // Daily streak (added 2026-12-15): consecutive-day bonus claims.
   if (!userCols.includes('daily_streak')) db.exec('ALTER TABLE users ADD COLUMN daily_streak INTEGER NOT NULL DEFAULT 0;');
+  // License system (added 2026-12-16): license_until = ISO datetime tak
+  // user ka license valid hai (NULL = kabhi license nahi liya). License
+  // Required toggle OFF (default) par iska koi asar nahi — sab pehle
+  // jaisa chalta hai. Logic src/license.js me hai.
+  if (!userCols.includes('license_until')) db.exec('ALTER TABLE users ADD COLUMN license_until TEXT;');
   // Win tracking (added 2026-12-10): win = 1 when the site's verify response
   // for this order was a win (a reward code was returned), 0 for a loss,
   // NULL when the order never reached verify. Powers the "Score: X Wins /

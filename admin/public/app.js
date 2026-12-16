@@ -160,6 +160,7 @@
       else if (tab === 'keys') loadKeys();
       else if (tab === 'channels') loadChannels();
       else if (tab === 'clones') loadClones();
+      else if (tab === 'license') loadLicense();
       else if (tab === 'settings') loadSettings();
     });
   });
@@ -771,6 +772,71 @@
         showMsg('✅ Clone bot live hai: @' + d.username, 'ok');
       }).catch(function (err) { showMsg(err.message, 'error'); })
       .finally(function () { btn.disabled = false; btn.textContent = '➕ Clone Chalu Karo'; });
+  });
+
+
+  // ---------- license ----------
+  var licRequiredOn = false;
+  function licStatus(k) {
+    if (k.revoked) return '🚫 Revoked';
+    if (k.redeemed_by) return (k.expires_at && new Date(k.expires_at) <= new Date()) ? '⌛ Expired' : '✅ Used';
+    return '🟢 Unused';
+  }
+  function paintLicense(d) {
+    licRequiredOn = !!d.required;
+    $('lic-required-status').textContent = licRequiredOn
+      ? '🟢 ON — bina valid license wale user ka run rukega'
+      : '🔴 OFF — sab bina license chala sakte hain (default)';
+    $('lic-required-btn').textContent = licRequiredOn ? 'License Required OFF karo' : 'License Required ON karo';
+    var st = d.stats || {};
+    $('lic-stats').textContent = 'Kul ' + (st.total || 0) + ' | 🟢 unused ' + (st.unused || 0) +
+      ' | ✅ used ' + (st.used || 0) + ' | 🚫 revoked ' + (st.revoked || 0) +
+      ' | abhi valid license wale users: ' + (st.activeUsers || 0);
+    var keys = d.licenses || [];
+    $('lic-list').innerHTML = keys.length ? keys.map(function (k) {
+      var who = k.redeemed_by
+        ? ('use: ' + escapeHtml(k.redeemed_name || '') + (k.redeemed_username ? ' @' + escapeHtml(k.redeemed_username) : '') +
+           ' (' + escapeHtml(k.redeemed_by) + ') ' + escapeHtml(String(k.redeemed_at || '').slice(0, 10)) +
+           (k.expires_at ? ' | expire: ' + escapeHtml(String(k.expires_at).slice(0, 10)) : ''))
+        : 'abhi use nahi hui';
+      return '<div class="settings-row"><div><div class="key">' + licStatus(k) + ' ' + escapeHtml(k.key) + '</div>' +
+        '<div class="val">' + escapeHtml(k.days) + ' din | ' + escapeHtml(k.points) + ' points | bani: ' +
+        escapeHtml(String(k.created_at || '').slice(0, 10)) + '<br>' + who + '</div></div>' +
+        (k.revoked ? '' : '<button class="btn btn-danger btn-small" data-lic-revoke="' + escapeHtml(k.key) + '">🚫 Revoke</button>') +
+        '</div>';
+    }).join('') : '<p class="empty">Abhi koi license key nahi bani.</p>';
+    $('lic-list').querySelectorAll('[data-lic-revoke]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var key = btn.getAttribute('data-lic-revoke');
+        if (!window.confirm(key + ' revoke kar dun? Use hui key par us user ka license bhi khatm ho jayega (points nahi katte).')) return;
+        api('/api/licenses/revoke', { method: 'POST', body: JSON.stringify({ key: key }) })
+          .then(function () { showMsg('🚫 Key revoke ho gayi.', 'ok'); loadLicense(); })
+          .catch(function (err) { showMsg(err.message, 'error'); });
+      });
+    });
+  }
+  function loadLicense() {
+    api('/api/licenses').then(paintLicense).catch(function (err) { showMsg(err.message, 'error'); });
+  }
+  $('lic-create-btn').addEventListener('click', function () {
+    var days = Number($('lic-days-input').value);
+    var points = Number($('lic-points-input').value);
+    if (!days || days < 1) { showMsg('Validity ke din dalo (jaise 30).', 'error'); return; }
+    if (isNaN(points) || points < 0) { showMsg('Points dalo (jaise 100).', 'error'); return; }
+    api('/api/licenses', { method: 'POST', body: JSON.stringify({ days: days, points: points }) })
+      .then(function (d) {
+        $('lic-created').textContent = '🎫 Nayi key: ' + d.key + ' (' + d.days + ' din, ' + d.points + ' points) — user ko do, wo /redeem se lagayega.';
+        showMsg('✅ License key ban gayi.', 'ok');
+        loadLicense();
+      }).catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  $('lic-required-btn').addEventListener('click', function () {
+    if (!licRequiredOn && !window.confirm('License Required ON kar dun? Bina valid license wale users ka run ruk jayega.')) return;
+    api('/api/licenses/required', { method: 'POST', body: JSON.stringify({ on: !licRequiredOn }) })
+      .then(function (d) {
+        showMsg(d.required ? '🟢 License Required ON ho gaya.' : '🔴 License Required OFF ho gaya.', 'ok');
+        loadLicense();
+      }).catch(function (err) { showMsg(err.message, 'error'); });
   });
 
   // ---------- settings: token / admin id / password ----------

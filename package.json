@@ -1,1 +1,24 @@
-{"dependencies":{"dotenv":"^16.4.5","express":"^4.19.2","https-proxy-agent":"^9.1.0","playwright":"^1.48.2","pureimage":"^0.5.0","telegraf":"^4.16.3"},"description":"Telegram bot that fills any web form with admin panel, Playwright engine, captcha solving and OTP handling. No payment in this build.","engines":{"node":">=24"},"main":"index.js","name":"formfill-bot","scripts":{"seed":"node data/seed.js","start":"node index.js","test:engine":"node engine/test-run.js"},"type":"commonjs","version":"1.0.0"}
+{
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "https-proxy-agent": "^9.1.0",
+    "playwright": "^1.48.2",
+    "pureimage": "^0.5.0",
+    "telegraf": "^4.16.3"
+  },
+  "description": "Telegram bot that fills any web form with admin panel, Playwright engine, captcha solving and OTP handling. No payment in this build.",
+  "engines": {
+    "node": ">=24"
+  },
+  "main": "index.js",
+  "name": "formfill-bot",
+  "scripts": {
+    "seed": "node data/seed.js",
+    "start": "node index.js",
+    "test:engine": "node engine/test-run.js",
+    "test:license": "node test/license-test.js"
+  },
+  "type": "commonjs",
+  "version": "1.0.0"
+}

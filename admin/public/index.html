@@ -167,6 +167,7 @@
     <button class="nav-btn" data-tab="keys">🔑 Keys</button>
     <button class="nav-btn" data-tab="channels">📣 Channels</button>
     <button class="nav-btn" data-tab="clones">🤖 Clone Bots</button>
+    <button class="nav-btn" data-tab="license">🎫 License</button>
     <button class="nav-btn" data-tab="settings">⚙️ Settings</button>
     <div class="spacer"></div>
     <button class="btn btn-secondary btn-small logout" id="logout-btn">Logout</button>
@@ -448,6 +449,29 @@
           <button class="btn" id="clone-add-btn">➕ Clone Chalu Karo</button>
         </div>
         <div id="clones-list">Loading…</div>
+      </div>
+    </section>
+
+    <!-- License -->
+    <section class="tab" id="tab-license">
+      <h2>🎫 License</h2>
+      <p class="hint">License key banao (din + points), user ko do — wo bot me /redeem KEY bhej kar lagayega, points turant judenge. Key sirf ek baar chalti hai.</p>
+      <div class="card">
+        <div class="settings-row"><div><div class="key">License Required</div><div class="val" id="lic-required-status">—</div></div><button class="btn btn-secondary btn-small" id="lic-required-btn">—</button></div>
+        <div class="settings-row"><div><div class="key">Keys ki halat</div><div class="val" id="lic-stats">—</div></div></div>
+      </div>
+      <div class="card">
+        <h3>➕ Nayi Key Banao</h3>
+        <div class="form-grid">
+          <div><label for="lic-days-input">Validity (din)</label><input type="number" id="lic-days-input" min="1" max="3650" placeholder="30"></div>
+          <div><label for="lic-points-input">Points</label><input type="number" id="lic-points-input" min="0" max="100000" placeholder="100"></div>
+        </div>
+        <div class="btn-row"><button class="btn" id="lic-create-btn">➕ Key Banao</button></div>
+        <p class="val" id="lic-created" style="margin-top:10px; font-size:16px;"></p>
+      </div>
+      <div class="card">
+        <h3>📋 License Keys</h3>
+        <div id="lic-list">Loading…</div>
       </div>
     </section>
 
