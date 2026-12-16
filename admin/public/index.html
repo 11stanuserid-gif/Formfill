@@ -161,7 +161,13 @@
     <button class="nav-btn" data-tab="names">Names</button>
     <button class="nav-btn" data-tab="orders">Orders</button>
     <button class="nav-btn" data-tab="users">Users</button>
-    <button class="nav-btn" data-tab="settings">Settings</button>
+    <button class="nav-btn" data-tab="broadcast">📢 Broadcast</button>
+    <button class="nav-btn" data-tab="batchcodes">🔖 Batch Codes</button>
+    <button class="nav-btn" data-tab="packphoto">🖼 Pack Photo</button>
+    <button class="nav-btn" data-tab="keys">🔑 Keys</button>
+    <button class="nav-btn" data-tab="channels">📣 Channels</button>
+    <button class="nav-btn" data-tab="clones">🤖 Clone Bots</button>
+    <button class="nav-btn" data-tab="settings">⚙️ Settings</button>
     <div class="spacer"></div>
     <button class="btn btn-secondary btn-small logout" id="logout-btn">Logout</button>
   </aside>
@@ -183,6 +189,12 @@
         <div class="stat-card"><div class="label">Success Rate</div><div class="value" id="stat-successRate">—</div></div>
         <div class="stat-card"><div class="label">Total Users</div><div class="value" id="stat-totalUsers">—</div></div>
         <div class="stat-card"><div class="label">Total Names</div><div class="value" id="stat-totalNames">—</div></div>
+        <div class="stat-card"><div class="label">🏆 Wins</div><div class="value" id="stat-totalWins">—</div></div>
+        <div class="stat-card"><div class="label">📅 Today Orders</div><div class="value" id="stat-todayOrders">—</div></div>
+        <div class="stat-card"><div class="label">🛣 Proxy Route</div><div class="value" id="stat-proxyRoute">—</div></div>
+        <div class="stat-card"><div class="label">🌐 Browser Route</div><div class="value" id="stat-browserRoute">—</div></div>
+        <div class="stat-card"><div class="label">User Panel</div><div class="value" id="stat-userPanel">—</div></div>
+        <div class="stat-card"><div class="label">Browser</div><div class="value" id="stat-browser">—</div></div>
       </div>
       <div class="card">
         <h3>Recent Orders</h3>
@@ -250,8 +262,8 @@
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>ID</th><th>First Name</th><th>Last Name</th><th>Full Name</th><th>Gender</th></tr></thead>
-          <tbody id="names-body"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+          <thead><tr><th>ID</th><th>First Name</th><th>Last Name</th><th>Full Name</th><th>Gender</th><th>Actions</th></tr></thead>
+          <tbody id="names-body"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
       <div class="pager">
@@ -261,6 +273,16 @@
       </div>
 
       <div class="card" style="margin-top:20px;">
+        <h3>Ek Name Add Karo</h3>
+        <div class="toolbar">
+          <input type="text" id="name-add-first" placeholder="First name">
+          <input type="text" id="name-add-last" placeholder="Last name">
+          <select id="name-add-gender" style="max-width:120px;"><option value="M">Male</option><option value="F">Female</option></select>
+          <button class="btn" id="name-add-btn">Add Name</button>
+        </div>
+      </div>
+
+      <div class="card">
         <h3>CSV Import</h3>
         <p style="color:var(--muted); font-size:14px; margin-bottom:10px;">Header zaroor ho: <code>first_name,last_name,gender</code> — ek line mein ek name.</p>
         <textarea id="names-csv" placeholder="first_name,last_name,gender&#10;Rahul,Sharma,male&#10;Priya,Verma,female"></textarea>
@@ -284,16 +306,25 @@
       <p class="hint">Saare orders — status aur result dekhein.</p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>ID</th><th>User</th><th>Form</th><th>Phone</th><th>Status</th><th>Name Used</th><th>Email Used</th><th>Result</th><th>Date</th></tr></thead>
-          <tbody id="orders-body"><tr><td colspan="9" class="empty">Loading…</td></tr></tbody>
+          <thead><tr><th>ID</th><th>User</th><th>Form</th><th>Phone</th><th>Status</th><th>Name Used</th><th>Email Used</th><th>Result</th><th>Date</th><th></th></tr></thead>
+          <tbody id="orders-body"><tr><td colspan="10" class="empty">Loading…</td></tr></tbody>
         </table>
+      </div>
+    <div class="card" id="order-detail-card" style="display:none;">
+        <h3 id="order-detail-title">Order Detail</h3>
+        <div id="order-detail-body" style="font-size:14px; line-height:1.7;"></div>
+        <div class="btn-row"><button class="btn btn-secondary btn-small" id="order-detail-close">Band karo</button></div>
       </div>
     </section>
 
     <!-- Users -->
     <section class="tab" id="tab-users">
       <h2>Users</h2>
-      <p class="hint">Telegram se aaye hue saare users.</p>
+      <p class="hint">Telegram se aaye hue saare users — points do/kaato, block/unblock karo.</p>
+      <div class="toolbar">
+        <input type="text" id="users-search" placeholder="ID, username, naam ya phone se dhundho…">
+        <button class="btn" id="users-search-btn">Search</button>
+      </div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Telegram ID</th><th>Username</th><th>First Name</th><th>Phone</th><th>Points</th><th>Status</th><th>Actions</th></tr></thead>
@@ -302,16 +333,144 @@
       </div>
     </section>
 
+    <!-- Broadcast -->
+    <section class="tab" id="tab-broadcast">
+      <h2>📢 Broadcast</h2>
+      <p class="hint">Sab bot users ko ek message bhejo. Pehle preview, phir confirm — tabhi jayega.</p>
+      <div class="card">
+        <label for="broadcast-message">Message</label>
+        <textarea id="broadcast-message" placeholder="Sab users ko bhejne wala message likho…" style="font-family:inherit; font-size:15px;"></textarea>
+        <div class="btn-row">
+          <button class="btn" id="broadcast-preview-btn">Preview dekho</button>
+        </div>
+        <div id="broadcast-preview" style="display:none; margin-top:16px;">
+          <div class="note" id="broadcast-preview-text"></div>
+          <div class="btn-row">
+            <button class="btn" id="broadcast-send-btn">✅ Haan, sabko bhejo</button>
+            <button class="btn btn-secondary" id="broadcast-cancel-btn">❌ Cancel</button>
+          </div>
+        </div>
+        <div id="broadcast-result" style="margin-top:14px; font-size:15px;"></div>
+      </div>
+    </section>
+
+    <!-- Batch Codes -->
+    <section class="tab" id="tab-batchcodes">
+      <h2>🔖 Batch Codes</h2>
+      <p class="hint">Forms inhi pack codes me rotate hote hain. Kam se kam ek code hamesha rehna chahiye.</p>
+      <div class="card">
+        <div class="toolbar">
+          <input type="text" id="batch-add-input" placeholder="Naya batch code (asli pack se)">
+          <button class="btn" id="batch-add-btn">➕ Add Code</button>
+        </div>
+        <div id="batch-list">Loading…</div>
+      </div>
+    </section>
+
+    <!-- Pack Photo -->
+    <section class="tab" id="tab-packphoto">
+      <h2>🖼 Pack Photo</h2>
+      <p class="hint">Asli pack ki photo upload karo (kitchen me rakha pack). Photos rotation me chalti hain. 1 MB se kam best hai, max 2 MB, JPG/PNG.</p>
+      <div class="card">
+        <div class="toolbar">
+          <input type="file" id="pack-file" accept="image/jpeg,image/png">
+          <button class="btn" id="pack-upload-btn">⬆️ Upload Photo</button>
+          <span class="grow"></span>
+          <button class="btn btn-danger btn-small" id="pack-clear-btn">🗑 Saari Photos Hatao</button>
+        </div>
+        <div id="pack-list">Loading…</div>
+      </div>
+    </section>
+
+    <!-- Keys -->
+    <section class="tab" id="tab-keys">
+      <h2>🔑 Keys</h2>
+      <p class="hint">Arkose captcha/proxy keys yahan se change hoti hain — turant live, restart nahi chahiye. Keys masked dikhti hain, poori value kabhi nahi.</p>
+      <div class="card">
+        <div class="settings-row"><div><div class="key">🎯 Arkose Captcha Key</div><div class="val" id="keys-captcha-masked">—</div></div></div>
+        <div class="settings-row"><div><div class="key">🌐 Arkose Proxy Key</div><div class="val" id="keys-proxy-masked">—</div></div></div>
+        <div class="settings-row"><div><div class="key">🖥️ Arkose Server</div><div class="val" id="keys-base-current">—</div></div></div>
+      </div>
+      <div class="card">
+        <h3>Keys Change Karo</h3>
+        <p style="color:var(--muted); font-size:14px; margin-bottom:12px;">Jo field khaali chhodo, wo change nahi hoga.</p>
+        <div class="form-grid">
+          <div class="full"><label for="keys-captcha-input">Nayi Captcha Key</label><input type="password" id="keys-captcha-input" autocomplete="off" placeholder="Nayi key paste karo"></div>
+          <div class="full"><label for="keys-proxy-input">Nayi Proxy Key</label><input type="password" id="keys-proxy-input" autocomplete="off" placeholder="Nayi key paste karo"></div>
+          <div class="full"><label for="keys-base-input">Arkose Server URL</label><input type="url" id="keys-base-input" placeholder="https://arkose.coinivo.bond"></div>
+        </div>
+        <div class="btn-row"><button class="btn" id="keys-save-btn">Save Keys</button></div>
+      </div>
+      <div class="card">
+        <h3>Toggles</h3>
+        <div class="settings-row"><div><div class="key">🌐 Browser (Chromium)</div><div class="val">OFF = proxy-only mode</div></div><button class="btn btn-secondary btn-small" id="toggle-browser">—</button></div>
+        <div class="settings-row"><div><div class="key">🖼️ Result Image</div><div class="val">Result ke saath image bhejni hai ya nahi</div></div><button class="btn btn-secondary btn-small" id="toggle-result-image">—</button></div>
+        <div class="settings-row"><div><div class="key">👥 User Panel</div><div class="val">OFF = sirf admin, baaki sabke liye maintenance</div></div><button class="btn btn-secondary btn-small" id="toggle-user-panel">—</button></div>
+      </div>
+    </section>
+
+    <!-- Channels -->
+    <section class="tab" id="tab-channels">
+      <h2>📣 Channels (Join Gate)</h2>
+      <p class="hint">Naye users ko pehle ye channels join karne padte hain. 📌 Verification ke liye bot ko har channel me ADMIN banao, warna users bina join kiye andar aa jayenge.</p>
+      <div class="card">
+        <div class="settings-row"><div><div class="key">Join Gate</div><div class="val" id="channels-gate-status">—</div></div><button class="btn btn-secondary btn-small" id="channels-gate-btn">—</button></div>
+        <div class="toolbar" style="margin-top:14px;">
+          <input type="text" id="channel-add-input" placeholder="@mychannel ya https://t.me/mychannel">
+          <button class="btn" id="channel-add-btn">➕ Add Channel</button>
+        </div>
+        <div id="channels-list">Loading…</div>
+      </div>
+    </section>
+
+    <!-- Clone Bots -->
+    <section class="tab" id="tab-clones">
+      <h2>🤖 Clone Bots</h2>
+      <p class="hint">Dusra bot, wahi sab kaam (form, points, admin panel). BotFather se naya bot banao, uska token yahan dalo, bot chalu ho jayega.</p>
+      <div class="card">
+        <div class="toolbar">
+          <input type="password" id="clone-token-input" placeholder="Naye bot ka token (BotFather se)" autocomplete="off">
+          <button class="btn" id="clone-add-btn">➕ Clone Chalu Karo</button>
+        </div>
+        <div id="clones-list">Loading…</div>
+      </div>
+    </section>
+
     <!-- Settings -->
     <section class="tab" id="tab-settings">
-      <h2>Settings</h2>
-      <p class="hint">Bot ki keys aur config — sirf set / not-set dikhaya jata hai, key ki value kabhi nahi dikhayi jati.</p>
-      <div class="note">Keys yahan se change nahi hoti. Keys server ke <strong>.env</strong> file mein set ki jati hain — .env update karke server restart karein, phir yahan status update ho jayega.</div>
+      <h2>⚙️ Settings</h2>
+      <p class="hint">Bot token, admin ID aur website password — sab yahan se change hota hai.</p>
       <div class="card">
-        <div class="settings-row"><div><div class="key">BOT_TOKEN</div><div class="val">Telegram bot token</div></div><span id="set-botToken" class="badge badge-gray">—</span></div>
+        <h3>Bot</h3>
+        <div class="settings-row"><div><div class="key">Bot</div><div class="val" id="set-bot-username">—</div></div><span id="set-botToken" class="badge badge-gray">—</span></div>
+        <div class="settings-row"><div><div class="key">Admin Telegram ID</div><div class="val" id="set-admin-id">—</div></div></div>
         <div class="settings-row"><div><div class="key">EMAIL_API_KEY</div><div class="val" id="set-emailBase">Base URL: —</div></div><span id="set-emailApiKey" class="badge badge-gray">—</span></div>
         <div class="settings-row"><div><div class="key">CAPTCHA_API_KEY</div><div class="val" id="set-captchaBase">Base URL: —</div></div><span id="set-captchaApiKey" class="badge badge-gray">—</span></div>
         <div class="settings-row"><div><div class="key">EMAIL_DOMAIN</div><div class="val">Bot emails ke liye domain</div></div><span id="set-emailDomain" class="badge badge-gray">—</span></div>
+      </div>
+      <div class="card">
+        <h3>Bot Token Change Karo</h3>
+        <p style="color:var(--muted); font-size:14px; margin-bottom:12px;">Naya token verify hokar bot usi par live restart ho jayega — server restart nahi chahiye.</p>
+        <div class="toolbar">
+          <input type="password" id="set-bot-token-input" placeholder="Naya bot token (BotFather se)" autocomplete="off">
+          <button class="btn" id="set-bot-token-btn">Token Change Karo</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Admin ID Change Karo</h3>
+        <p style="color:var(--muted); font-size:14px; margin-bottom:12px;">Naya admin ID turant apply hoga — purana admin panel band ho jayega.</p>
+        <div class="toolbar">
+          <input type="text" id="set-admin-id-input" placeholder="Naya admin Telegram ID" inputmode="numeric">
+          <button class="btn" id="set-admin-id-btn">Admin ID Change Karo</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Website Password Change Karo</h3>
+        <div class="form-grid">
+          <div><label for="set-pass-current">Purana Password</label><input type="password" id="set-pass-current" autocomplete="current-password"></div>
+          <div><label for="set-pass-new">Naya Password (kam se kam 6 character)</label><input type="password" id="set-pass-new" autocomplete="new-password"></div>
+        </div>
+        <div class="btn-row"><button class="btn" id="set-pass-btn">Password Change Karo</button></div>
       </div>
     </section>
   </main>

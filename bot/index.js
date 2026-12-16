@@ -335,12 +335,20 @@ async function runJobWithQueue(ctx, phone, startFn) {
   }
 }
 
-function createBot(token) {
+function telegramOpts() {
   // Telegraf uses node-fetch v2, which ignores proxy env vars — pass an
   // explicit proxy agent so the bot can reach api.telegram.org from this VM.
+  // TELEGRAM_API_ROOT sirf testing ke liye hai (mock Telegram server);
+  // production me set nahi hota, default api.telegram.org hi rehta hai.
   const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || '';
-  const botOpts = proxyUrl ? { telegram: { agent: new HttpsProxyAgent(proxyUrl) } } : {};
-  const bot = new Telegraf(token, botOpts);
+  const tg = {};
+  if (proxyUrl && !process.env.TELEGRAM_API_ROOT) tg.agent = new HttpsProxyAgent(proxyUrl);
+  if (process.env.TELEGRAM_API_ROOT) tg.apiRoot = process.env.TELEGRAM_API_ROOT;
+  return tg;
+}
+
+function createBot(token) {
+  const bot = new Telegraf(token, { telegram: telegramOpts() });
 
   // Mark the channel gate passed AND pay the referrer (2026-12-10 fix:
   // referral was "not working" because the +5 was only paid on the
@@ -1409,10 +1417,8 @@ function savedClones() {
 }
 function saveClones(list) { config.set('CLONE_BOTS', JSON.stringify(list)); }
 async function startClone(token) {
-  const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || '';
-  const opts = proxyUrl ? { agent: new HttpsProxyAgent(proxyUrl) } : {};
   const { Telegram } = require('telegraf');
-  const me = await new Telegram(token, opts).getMe();
+  const me = await new Telegram(token, telegramOpts()).getMe();
   if (cloneBots.has(me.username)) return me.username;
   const bot = createBot(token);
   cloneBots.set(me.username, bot);
@@ -1431,20 +1437,44 @@ async function stopClone(username) {
 function listClones() { return [...cloneBots.keys()]; }
 
 let botStarted = false;
+let mainBot = null;
 function startBot() {
-  if (botStarted) return null;
+  if (botStarted) return mainBot;
   const token = config.get('BOT_TOKEN');
   if (!token) {
     console.log('[bot] BOT_TOKEN not configured — waiting for setup wizard.');
     return null;
   }
   botStarted = true;
-  const bot = createBot(token);
-  require('../src/clones').register({ startClone, stopClone, listClones });
+  mainBot = createBot(token);
+  require('../src/clones').register({ startClone, stopClone, listClones, restartMainBot });
   for (const c of savedClones()) {
     startClone(c.token).catch((e) => console.log(`[bot] clone @${c.username} start failed: ${e.message}`));
   }
-  return bot;
+  return mainBot;
 }
 
-module.exports = { startBot };
+// Web admin panel se bot token change (2026-12-16): purana main bot band
+// karke naye token se live chalu karo. Token pehle hi getMe se verify ho
+// chuka hota hai (admin/index.js). Clone bots par koi asar nahi.
+async function restartMainBot(newToken) {
+  if (!botStarted) {
+    // Bot abhi chalu hi nahi tha (setup pending) — config me token set ho
+    // chuka hai, seedha start kar do.
+    const bot = startBot();
+    if (!bot) throw new Error('bot start nahi hua');
+    return true;
+  }
+  const old = mainBot;
+  mainBot = null;
+  if (old) {
+    try { old.stop('bot token changed from web panel'); } catch (_) {}
+  }
+  // Purani polling band hone ka chhota sa waqt do, phir naya bot chalu.
+  await new Promise((r) => setTimeout(r, 500));
+  mainBot = createBot(newToken);
+  console.log('[bot] main bot restarted with new token (web panel)');
+  return true;
+}
+
+module.exports = { startBot, restartMainBot };

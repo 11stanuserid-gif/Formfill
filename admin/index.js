@@ -1,7 +1,11 @@
 // Admin panel (Express) for formfill-bot.
-// Password login (ADMIN_PASSWORD env), forms CRUD, names manager (list/search/
-// CSV import/generate), orders, users, stats, settings (key status only —
-// never the key values). Serves the static dashboard from admin/public/.
+// Password login (ADMIN_PASSWORD), aur Telegram /admin panel ki HAR cheez
+// website par bhi editable (2026-12-16, Arbaz ki maang): forms, orders,
+// users (points/block), names, stats, broadcast, batch codes, pack photo,
+// keys (masked — value kabhi page par nahi), channels/gate, clone bots,
+// Browser/User Panel/Result Image toggles, bot token change (getMe verify
+// + live restart), admin ID change, web password change.
+// Serves the static dashboard from admin/public/.
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -31,6 +35,68 @@ function parseCookies(req, _res, next) {
     if (k) req.cookies[k] = decodeURIComponent(v.join('='));
   }
   next();
+}
+
+// --- Telegram client (current bot token) for broadcast / channel check ---
+// Token kabhi log/print nahi hota. TELEGRAM_API_ROOT sirf testing ke liye.
+function telegramClient(token) {
+  const { Telegram } = require('telegraf');
+  const opts = {};
+  const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || '';
+  if (proxyUrl && !process.env.TELEGRAM_API_ROOT) {
+    try { opts.agent = new (require('https-proxy-agent').HttpsProxyAgent)(proxyUrl); } catch (_) {}
+  }
+  if (process.env.TELEGRAM_API_ROOT) opts.apiRoot = process.env.TELEGRAM_API_ROOT;
+  return new Telegram(token || config.get('BOT_TOKEN'), opts);
+}
+
+// --- Channel-join gate (bot/admin.js jaisa hi logic) ---
+const DEFAULT_CHANNELS = [
+  { id: -1005848594459, username: 'GoldDrop2026', title: 'Gold Drop', link: 'https://t.me/GoldDrop2026' },
+  { id: -1004443479783, username: 'vynumdrops', title: 'Vynum Daily drops', link: 'https://t.me/vynumdrops' },
+  { id: -1003909246557, username: 'pretiano', title: 'Pretiano', link: 'https://t.me/pretiano' },
+];
+function getChannels() {
+  try {
+    const raw = db.getSetting('required_channels', '');
+    if (raw) {
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) return list;
+    }
+  } catch (_) {}
+  return DEFAULT_CHANNELS.slice();
+}
+function saveChannels(list) {
+  db.setSetting('required_channels', JSON.stringify(list));
+}
+
+// --- Pack photos (real photo hi, generate kabhi nahi) ---
+const PACK_PHOTO_DIR = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'pack-photos');
+function listPackPhotos() {
+  try {
+    return fs.readdirSync(PACK_PHOTO_DIR)
+      .filter((f) => /\.(jpe?g|png)$/i.test(f))
+      .map((f) => {
+        let size = 0;
+        try { size = fs.statSync(path.join(PACK_PHOTO_DIR, f)).size; } catch (_) {}
+        return { file: f, size };
+      });
+  } catch (_) { return []; }
+}
+
+// Login brute-force rok: ek IP se 10 galat try / 10 minute ke baad rukawat.
+const loginAttempts = new Map(); // ip -> {count, firstAt}
+function loginRateLimited(ip) {
+  const now = Date.now();
+  const rec = loginAttempts.get(ip);
+  if (!rec || now - rec.firstAt > 10 * 60 * 1000) return false;
+  return rec.count >= 10;
+}
+function recordLoginFail(ip) {
+  const now = Date.now();
+  const rec = loginAttempts.get(ip);
+  if (!rec || now - rec.firstAt > 10 * 60 * 1000) loginAttempts.set(ip, { count: 1, firstAt: now });
+  else rec.count++;
 }
 
 function parseCsv(text) {
@@ -119,6 +185,15 @@ function setupDonePage(botUsername) {
 }
 
 async function verifyBotToken(token) {
+  // TELEGRAM_API_ROOT sirf testing (mock server) ke liye; production me
+  // hamesha api.telegram.org + proxy agent.
+  if (process.env.TELEGRAM_API_ROOT) {
+    try {
+      const res = await fetch(`${process.env.TELEGRAM_API_ROOT}/bot${token}/getMe`);
+      const j = await res.json();
+      return j && j.ok && j.result ? j.result : null;
+    } catch (_) { return null; }
+  }
   const https = require('https');
   const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || '';
   let agent;
@@ -147,7 +222,8 @@ async function verifyBotToken(token) {
 
 function createAdminApp() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  // 10mb: pack photo base64 upload ke liye (photo khud 2MB tak hi allowed).
+  app.use(express.json({ limit: '10mb' }));
   app.use(parseCookies);
 
   app.use(express.urlencoded({ extended: false }));
@@ -195,13 +271,21 @@ function createAdminApp() {
   });
 
   app.post('/api/login', (req, res) => {
+    const ip = req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
+    if (loginRateLimited(ip)) {
+      return res.status(429).json({ ok: false, error: 'Bahut zyada galat try — 10 minute baad dobara try karo.' });
+    }
     const password = String((req.body && req.body.password) || '');
     const expected = config.get('ADMIN_PASSWORD') || '';
     if (!expected) return res.status(500).json({ ok: false, error: 'ADMIN_PASSWORD not set on server' });
     const a = Buffer.from(password);
     const b = Buffer.from(expected);
     const ok = a.length === b.length && crypto.timingSafeEqual(a, b);
-    if (!ok) return res.status(401).json({ ok: false, error: 'wrong password' });
+    if (!ok) {
+      recordLoginFail(ip);
+      return res.status(401).json({ ok: false, error: 'wrong password' });
+    }
+    loginAttempts.delete(ip);
     const token = newSession();
     res.cookie('ff_admin', token, { httpOnly: true, maxAge: 24 * 60 * 60 * 1000, sameSite: 'lax', path: '/' });
     return res.json({ ok: true });
@@ -223,7 +307,25 @@ function createAdminApp() {
   const api = express.Router();
   api.use(authRequired);
 
-  api.get('/stats', (req, res) => res.json(db.getStats()));
+  api.get('/stats', (req, res) => {
+    const s = db.getStats();
+    // Telegram Stats jaisi live jaankari bhi website par.
+    try { s.tokenPool = require('../engine').getTokenPoolSize(); } catch (_) { s.tokenPool = null; }
+    try {
+      const pool = JSON.parse(fs.readFileSync(
+        path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'proxy-pool.json'), 'utf8'));
+      s.proxyPool = (pool.proxies || []).length;
+    } catch (_) { s.proxyPool = null; }
+    s.packPhotos = listPackPhotos().length;
+    s.batchCodes = db.getBatchCodes().length;
+    s.channels = getChannels().length;
+    try { s.clones = require('../src/clones').listClones(); } catch (_) { s.clones = []; }
+    s.userPanelOn = config.get('USER_PANEL') !== '0';
+    s.browserOn = config.get('CHROMIUM_DISABLED') !== '1';
+    s.resultImageOn = config.get('RESULT_IMAGE') !== '0';
+    s.uptimeSec = Math.floor(process.uptime());
+    return res.json(s);
+  });
 
   api.get('/forms', (req, res) => res.json(db.listForms(false)));
   api.post('/forms', (req, res) => {
@@ -280,9 +382,33 @@ function createAdminApp() {
     ).all();
     return res.json(rows);
   });
+  // User ka apna proxy (credentials ke saath) website par kabhi nahi bhejte.
+  function publicUser(u) {
+    if (!u) return u;
+    const { proxy, ...rest } = u;
+    return { ...rest, has_proxy: Boolean(proxy) };
+  }
   api.get('/users', (req, res) => {
-    const rows = db.getDb().prepare('SELECT * FROM users ORDER BY created_at DESC LIMIT 200').all();
-    return res.json(rows);
+    const search = String(req.query.search || '').trim();
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
+    let rows;
+    if (search) {
+      const q = `%${search}%`;
+      rows = db.getDb().prepare(
+        'SELECT * FROM users WHERE CAST(telegram_id AS TEXT) LIKE ? OR username LIKE ? OR first_name LIKE ? OR phone LIKE ? ORDER BY created_at DESC LIMIT ?'
+      ).all(q, q, q, q, limit);
+    } else {
+      rows = db.getDb().prepare('SELECT * FROM users ORDER BY created_at DESC LIMIT ?').all(limit);
+    }
+    return res.json(rows.map(publicUser));
+  });
+  api.get('/users/:id', (req, res) => {
+    const u = db.getUser(Number(req.params.id));
+    if (!u) return res.status(404).json({ ok: false, error: 'User not found.' });
+    const orders = db.getDb().prepare(
+      'SELECT id, form_id, status, phone, result_text, win, route, created_at FROM orders WHERE user_telegram_id = ? ORDER BY id DESC LIMIT 20'
+    ).all(u.telegram_id);
+    return res.json({ ...publicUser(u), recent_orders: orders });
   });
 
   // Admin user management (2026-12-10): add/remove points (credits) and
@@ -297,7 +423,7 @@ function createAdminApp() {
     const u = db.getUser(id);
     if (!u) return res.status(404).json({ error: 'User not found.' });
     db.addPoints(id, delta);
-    return res.json(db.getUser(id));
+    return res.json(publicUser(db.getUser(id)));
   });
   api.post('/users/block', (req, res) => {
     const id = Number(req.body && req.body.telegram_id);
@@ -305,20 +431,350 @@ function createAdminApp() {
     if (!id) return res.status(400).json({ error: 'Send telegram_id.' });
     const u = db.getUser(id);
     if (!u) return res.status(404).json({ error: 'User not found.' });
-    const ok = db.setBlocked(id, blocked, process.env.ADMIN_TELEGRAM_ID || '6769498003');
+    const ok = db.setBlocked(id, blocked, config.adminId());
     if (!ok) return res.status(400).json({ error: 'The admin cannot be blocked.' });
-    return res.json(db.getUser(id));
+    return res.json(publicUser(db.getUser(id)));
   });
 
+  // Settings: secrets sirf MASKED dikhte hain, poori value kabhi nahi.
   api.get('/settings', (req, res) => {
     return res.json({
-      botTokenSet: Boolean((process.env.BOT_TOKEN || '').trim()),
-      emailApiKeySet: Boolean((process.env.EMAIL_API_KEY || '').trim()),
-      emailApiBase: process.env.EMAIL_API_BASE || '',
-      captchaApiKeySet: Boolean((process.env.CAPTCHA_API_KEY || '').trim()),
-      captchaApiBase: process.env.CAPTCHA_API_BASE || 'https://2captcha.com',
-      emailDomain: process.env.EMAIL_DOMAIN || 'mail.example.com',
+      botTokenSet: Boolean(config.get('BOT_TOKEN')),
+      botTokenMasked: config.mask(config.get('BOT_TOKEN')),
+      adminId: config.adminId(),
+      arkoseCaptchaKeyMasked: config.mask(config.get('ARKOSE_CAPTCHA_KEY')),
+      arkoseProxyKeyMasked: config.mask(config.get('ARKOSE_PROXY_KEY')),
+      arkoseBase: config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond',
+      browserOn: config.get('CHROMIUM_DISABLED') !== '1',
+      resultImageOn: config.get('RESULT_IMAGE') !== '0',
+      userPanelOn: config.get('USER_PANEL') !== '0',
+      emailApiKeySet: Boolean(config.get('EMAIL_API_KEY')),
+      emailApiBase: config.get('EMAIL_API_BASE') || '',
+      captchaApiKeySet: Boolean(config.get('CAPTCHA_API_KEY')),
+      captchaApiBase: config.get('CAPTCHA_API_BASE') || 'https://2captcha.com',
+      emailDomain: config.get('EMAIL_DOMAIN') || 'mail.example.com',
     });
+  });
+
+  // Bot ki pehchan (username) — token verify karke.
+  api.get('/bot-info', async (req, res) => {
+    const me = await verifyBotToken(config.get('BOT_TOKEN'));
+    if (!me) return res.json({ ok: false, error: 'Bot token verify nahi hua (bot band ho sakta hai).' });
+    return res.json({ ok: true, username: me.username, id: me.id, first_name: me.first_name });
+  });
+
+  // Keys change (Telegram Keys section jaisa): khaali field = koi change nahi.
+  api.post('/settings/keys', (req, res) => {
+    const body = req.body || {};
+    const captcha = String(body.arkose_captcha_key || '').trim();
+    const proxy = String(body.arkose_proxy_key || '').trim();
+    const base = String(body.arkose_base || '').trim();
+    if (captcha && captcha.length < 8) return res.status(400).json({ ok: false, error: 'Captcha key bahut chhoti lagti hai — poori key dalo.' });
+    if (proxy && proxy.length < 8) return res.status(400).json({ ok: false, error: 'Proxy key bahut chhoti lagti hai — poori key dalo.' });
+    if (base && !/^https?:\/\/.+/.test(base)) return res.status(400).json({ ok: false, error: 'Arkose server URL sahi nahi hai (http:// ya https:// se shuru ho).' });
+    if (!captcha && !proxy && !base) return res.status(400).json({ ok: false, error: 'Kuch change karne ko dala hi nahi.' });
+    if (captcha) config.set('ARKOSE_CAPTCHA_KEY', captcha);
+    if (proxy) config.set('ARKOSE_PROXY_KEY', proxy);
+    if (base) config.set('ARKOSE_BASE', base.replace(/\/+$/, ''));
+    console.log('[admin-web] keys updated from web panel (values masked)');
+    return res.json({
+      ok: true,
+      arkoseCaptchaKeyMasked: config.mask(config.get('ARKOSE_CAPTCHA_KEY')),
+      arkoseProxyKeyMasked: config.mask(config.get('ARKOSE_PROXY_KEY')),
+      arkoseBase: config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond',
+    });
+  });
+
+  // Toggles: Browser / Result Image / User Panel (Telegram panel jaisi values).
+  api.post('/settings/toggles', (req, res) => {
+    const body = req.body || {};
+    let changed = false;
+    if (typeof body.browser_on === 'boolean') { config.set('CHROMIUM_DISABLED', body.browser_on ? '' : '1'); changed = true; }
+    if (typeof body.result_image_on === 'boolean') { config.set('RESULT_IMAGE', body.result_image_on ? '1' : '0'); changed = true; }
+    if (typeof body.user_panel_on === 'boolean') { config.set('USER_PANEL', body.user_panel_on ? '1' : '0'); changed = true; }
+    if (!changed) return res.status(400).json({ ok: false, error: 'Koi toggle bheja hi nahi.' });
+    console.log(`[admin-web] toggles: browser=${config.get('CHROMIUM_DISABLED') !== '1'} resultImage=${config.get('RESULT_IMAGE') !== '0'} userPanel=${config.get('USER_PANEL') !== '0'}`);
+    return res.json({
+      ok: true,
+      browserOn: config.get('CHROMIUM_DISABLED') !== '1',
+      resultImageOn: config.get('RESULT_IMAGE') !== '0',
+      userPanelOn: config.get('USER_PANEL') !== '0',
+    });
+  });
+
+  // Bot token change: getMe verify, phir config save + main bot live restart.
+  api.post('/settings/bot-token', async (req, res) => {
+    const token = String((req.body && req.body.bot_token) || '').trim();
+    if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) {
+      return res.status(400).json({ ok: false, error: 'Ye sahi bot token nahi lagta. BotFather wala poora token dalo.' });
+    }
+    const me = await verifyBotToken(token);
+    if (!me) return res.status(400).json({ ok: false, error: 'Bot token verify nahi hua — @BotFather se sahi token copy karke dobara dalo.' });
+    config.set('BOT_TOKEN', token);
+    try {
+      await require('../src/clones').restartMainBot(token);
+    } catch (e) {
+      // Bot system ready nahi (setup pending tha) — startBot callback chalao.
+      if (typeof onSetupComplete === 'function') {
+        try { onSetupComplete(); } catch (_) {}
+      } else {
+        return res.status(500).json({ ok: false, error: `Token save ho gaya (@${me.username}) lekin bot restart nahi hua: ${(e && e.message) || e}. Server restart karo.` });
+      }
+    }
+    console.log(`[admin-web] bot token changed from web panel: @${me.username} live`);
+    return res.json({ ok: true, username: me.username, botTokenMasked: config.mask(token) });
+  });
+
+  // Admin ID change: turant apply (isAdmin live config padhta hai).
+  api.post('/settings/admin-id', (req, res) => {
+    const adminId = String((req.body && req.body.admin_id) || '').trim();
+    if (!/^\d{5,}$/.test(adminId)) {
+      return res.status(400).json({ ok: false, error: 'Admin ID sirf numbers me hona chahiye (Telegram user ID).' });
+    }
+    config.set('ADMIN_TELEGRAM_ID', adminId);
+    console.log(`[admin-web] admin ID changed from web panel: ${adminId}`);
+    return res.json({ ok: true, adminId });
+  });
+
+  // Web password change: purana password verify, baaki sessions band.
+  api.post('/settings/password', (req, res) => {
+    const current = String((req.body && req.body.current_password) || '');
+    const next = String((req.body && req.body.new_password) || '');
+    const expected = config.get('ADMIN_PASSWORD') || '';
+    const a = Buffer.from(current);
+    const b = Buffer.from(expected);
+    if (!expected || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(401).json({ ok: false, error: 'Purana password galat hai.' });
+    }
+    if (next.length < 6) return res.status(400).json({ ok: false, error: 'Naya password kam se kam 6 character ka rakho.' });
+    config.set('ADMIN_PASSWORD', next);
+    const myToken = req.cookies && req.cookies.ff_admin;
+    for (const t of [...sessions.keys()]) if (t !== myToken) sessions.delete(t);
+    console.log('[admin-web] web admin password changed');
+    return res.json({ ok: true });
+  });
+
+  // --- Names: ek name add / delete (import+generate pehle se hai) ---
+  api.post('/names', (req, res) => {
+    const first = String((req.body && req.body.first_name) || '').trim();
+    const last = String((req.body && req.body.last_name) || '').trim();
+    const gender = String((req.body && req.body.gender) || 'M').toUpperCase().startsWith('F') ? 'F' : 'M';
+    if (!first) return res.status(400).json({ ok: false, error: 'First name zaroor dalo.' });
+    db.insertNames([{ first_name: first, last_name: last, full_name: `${first} ${last}`.trim(), gender }]);
+    return res.json({ ok: true, total: db.countNames() });
+  });
+  api.delete('/names/:id', (req, res) => {
+    const r = db.getDb().prepare('DELETE FROM names WHERE id = ?').run(Number(req.params.id));
+    if (!r.changes) return res.status(404).json({ ok: false, error: 'Name nahi mila.' });
+    return res.json({ ok: true, total: db.countNames() });
+  });
+
+  // --- Order detail ---
+  api.get('/orders/:id', (req, res) => {
+    const row = db.getDb().prepare(
+      `SELECT o.*, f.name AS form_name, u.username, u.first_name AS user_first
+       FROM orders o LEFT JOIN forms f ON f.id = o.form_id
+       LEFT JOIN users u ON u.telegram_id = o.user_telegram_id
+       WHERE o.id = ?`
+    ).get(Number(req.params.id));
+    if (!row) return res.status(404).json({ ok: false, error: 'Order nahi mila.' });
+    if (row.screenshot_path) row.screenshot_file = path.basename(row.screenshot_path);
+    return res.json(row);
+  });
+
+  // --- Broadcast (preview + confirm, Telegram panel jaisa) ---
+  let broadcastRunning = false;
+  api.post('/broadcast/preview', (req, res) => {
+    const message = String((req.body && req.body.message) || '').trim();
+    if (!message) return res.status(400).json({ ok: false, error: 'Message khaali hai.' });
+    if (message.length > 4096) return res.status(400).json({ ok: false, error: 'Message bahut lamba hai (max 4096 character).' });
+    return res.json({ ok: true, total: db.listAllUserIds().length, message });
+  });
+  api.post('/broadcast', async (req, res) => {
+    const message = String((req.body && req.body.message) || '').trim();
+    if (!message) return res.status(400).json({ ok: false, error: 'Message khaali hai.' });
+    if (message.length > 4096) return res.status(400).json({ ok: false, error: 'Message bahut lamba hai (max 4096 character).' });
+    if (!(req.body && req.body.confirm)) return res.status(400).json({ ok: false, error: 'Pehle preview dekho, phir confirm karo.' });
+    if (broadcastRunning) return res.status(409).json({ ok: false, error: 'Ek broadcast pehle se chal raha hai.' });
+    if (!config.get('BOT_TOKEN')) return res.status(400).json({ ok: false, error: 'Bot token set nahi hai.' });
+    broadcastRunning = true;
+    try {
+      const tg = telegramClient();
+      const ids = db.listAllUserIds();
+      let sent = 0;
+      let failed = 0;
+      for (const id of ids) {
+        try { await tg.sendMessage(id, message); sent++; } catch (_) { failed++; }
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      console.log(`[admin-web] broadcast done: sent=${sent} failed=${failed} total=${ids.length}`);
+      return res.json({ ok: true, sent, failed, total: ids.length });
+    } finally {
+      broadcastRunning = false;
+    }
+  });
+
+  // --- Batch codes (last code remove nahi hoga — Telegram wala rule) ---
+  api.get('/batch-codes', (req, res) => res.json({ codes: db.getBatchCodes() }));
+  api.post('/batch-codes', (req, res) => {
+    const code = String((req.body && req.body.code) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!code || code.length > 20) return res.status(400).json({ ok: false, error: 'Code sahi nahi hai — letters/numbers, max 20 character.' });
+    const codes = db.getBatchCodes();
+    if (codes.includes(code)) return res.status(400).json({ ok: false, error: `${code} pehle se rotation me hai.` });
+    codes.push(code);
+    db.setBatchCodes(codes);
+    return res.json({ ok: true, codes });
+  });
+  api.delete('/batch-codes/:code', (req, res) => {
+    const codes = db.getBatchCodes();
+    const code = String(req.params.code || '').toUpperCase();
+    if (!codes.includes(code)) return res.status(404).json({ ok: false, error: 'Code nahi mila.' });
+    if (codes.length <= 1) {
+      return res.status(400).json({ ok: false, error: 'Kam se kam ek batch code rehna chahiye. Pehle naya add karo, phir ye hatao.' });
+    }
+    const next = codes.filter((c) => c !== code);
+    db.setBatchCodes(next);
+    return res.json({ ok: true, codes: next });
+  });
+
+  // --- Pack photo (real photo upload; generate kabhi nahi) ---
+  api.get('/pack-photos', (req, res) => res.json({ photos: listPackPhotos() }));
+  api.get('/pack-photos/:file', (req, res) => {
+    const file = path.basename(req.params.file);
+    const full = path.join(PACK_PHOTO_DIR, file);
+    if (!/\.(jpe?g|png)$/i.test(file) || !fs.existsSync(full)) return res.status(404).send('not found');
+    return res.sendFile(full);
+  });
+  api.post('/pack-photos', (req, res) => {
+    const dataBase64 = String((req.body && req.body.data_base64) || '');
+    if (!dataBase64) return res.status(400).json({ ok: false, error: 'Photo bheji hi nahi.' });
+    let buf;
+    try { buf = Buffer.from(dataBase64.replace(/^data:image\/\w+;base64,/, ''), 'base64'); } catch (_) { buf = null; }
+    if (!buf || !buf.length) return res.status(400).json({ ok: false, error: 'Photo padhi nahi gayi.' });
+    if (buf.length > 2 * 1024 * 1024) return res.status(400).json({ ok: false, error: 'Photo 2 MB se badi hai — chhoti photo dalo (1 MB se kam best hai).' });
+    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    if (!isJpeg && !isPng) return res.status(400).json({ ok: false, error: 'Sirf JPG ya PNG photo chalegi.' });
+    fs.mkdirSync(PACK_PHOTO_DIR, { recursive: true });
+    const file = `pack-${Date.now()}.${isPng ? 'png' : 'jpg'}`;
+    fs.writeFileSync(path.join(PACK_PHOTO_DIR, file), buf);
+    console.log(`[admin-web] pack photo added: ${file} (${Math.round(buf.length / 1024)} KB)`);
+    return res.json({ ok: true, file, size: buf.length, photos: listPackPhotos() });
+  });
+  api.delete('/pack-photos/:file', (req, res) => {
+    const file = path.basename(req.params.file);
+    const full = path.join(PACK_PHOTO_DIR, file);
+    if (!/\.(jpe?g|png)$/i.test(file) || !fs.existsSync(full)) return res.status(404).json({ ok: false, error: 'Photo nahi mili.' });
+    fs.unlinkSync(full);
+    return res.json({ ok: true, photos: listPackPhotos() });
+  });
+  api.post('/pack-photos/clear', (req, res) => {
+    if (!(req.body && req.body.confirm)) return res.status(400).json({ ok: false, error: 'Confirm karo pehle.' });
+    for (const p of listPackPhotos()) {
+      try { fs.unlinkSync(path.join(PACK_PHOTO_DIR, p.file)); } catch (_) {}
+    }
+    return res.json({ ok: true, photos: [] });
+  });
+
+  // --- Channels / join gate ---
+  api.get('/channels', (req, res) => {
+    const channels = getChannels();
+    return res.json({ channels, gateOn: channels.length > 0 });
+  });
+  api.post('/channels', async (req, res) => {
+    const text = String((req.body && req.body.username) || '').trim();
+    const m = text.match(/(?:t\.me\/|@)([A-Za-z0-9_]{4,})/);
+    const username = m ? m[1] : text.replace(/^@/, '').trim();
+    if (!/^[A-Za-z0-9_]{4,}$/.test(username)) {
+      return res.status(400).json({ ok: false, error: 'Sahi username dalo, jaise @mychannel.' });
+    }
+    const list = getChannels();
+    if (list.some((c) => c.username.toLowerCase() === username.toLowerCase())) {
+      return res.status(400).json({ ok: false, error: `@${username} pehle se list me hai.` });
+    }
+    if (!config.get('BOT_TOKEN')) return res.status(400).json({ ok: false, error: 'Bot token set nahi hai.' });
+    const tg = telegramClient();
+    let chat;
+    try {
+      chat = await tg.getChat('@' + username);
+    } catch (_) {
+      return res.status(400).json({ ok: false, error: `Channel nahi mila (@${username}). Username check karo — channel public hona chahiye.` });
+    }
+    let botIsAdmin = false;
+    try {
+      const me = await tg.getMe();
+      const member = await tg.getChatMember(chat.id, me.id);
+      botIsAdmin = ['administrator', 'creator'].includes(member.status);
+    } catch (_) {}
+    list.push({
+      id: chat.id,
+      username: chat.username || username,
+      title: chat.title || username,
+      link: 'https://t.me/' + (chat.username || username),
+    });
+    saveChannels(list);
+    return res.json({
+      ok: true,
+      channels: list,
+      gateOn: true,
+      botIsAdmin,
+      warning: botIsAdmin ? '' : 'Bot is channel me ADMIN nahi hai. Bot ko admin banao, warna join check kaam nahi karega aur users bina join kiye andar aa jayenge.',
+    });
+  });
+  api.delete('/channels/:username', (req, res) => {
+    const username = String(req.params.username || '');
+    const list = getChannels().filter((c) => c.username.toLowerCase() !== username.toLowerCase());
+    saveChannels(list);
+    return res.json({ ok: true, channels: list, gateOn: list.length > 0 });
+  });
+  // Gate ON/OFF single toggle: OFF karne par list save karke khaali karte
+  // hain, ON karne par wahi list wapas aa jati hai.
+  api.post('/channels/gate', (req, res) => {
+    const on = Boolean(req.body && req.body.on);
+    const list = getChannels();
+    if (!on) {
+      if (list.length) db.setSetting('required_channels_saved', JSON.stringify(list));
+      saveChannels([]);
+      return res.json({ ok: true, channels: [], gateOn: false });
+    }
+    if (list.length) return res.json({ ok: true, channels: list, gateOn: true });
+    let saved = [];
+    try { saved = JSON.parse(db.getSetting('required_channels_saved', '[]') || '[]'); } catch (_) {}
+    if (!Array.isArray(saved) || !saved.length) {
+      return res.status(400).json({ ok: false, error: 'Pehle channel add karo, phir gate ON hoga.' });
+    }
+    saveChannels(saved);
+    return res.json({ ok: true, channels: saved, gateOn: true });
+  });
+
+  // --- Clone bots (token kabhi print/return nahi hota) ---
+  api.get('/clones', (req, res) => {
+    let clones = [];
+    try { clones = require('../src/clones').listClones(); } catch (_) {}
+    return res.json({ clones });
+  });
+  api.post('/clones', async (req, res) => {
+    const token = String((req.body && req.body.token) || '').trim();
+    if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) {
+      return res.status(400).json({ ok: false, error: 'Ye sahi bot token nahi lagta. BotFather wala poora token dalo.' });
+    }
+    try {
+      const username = await require('../src/clones').startClone(token);
+      console.log(`[admin-web] clone bot started from web panel: @${username}`);
+      return res.json({ ok: true, username, clones: require('../src/clones').listClones() });
+    } catch (e) {
+      return res.status(400).json({ ok: false, error: `Clone chalu nahi hua: ${(e && e.message) || e}` });
+    }
+  });
+  api.delete('/clones/:username', async (req, res) => {
+    const username = String(req.params.username || '');
+    try {
+      await require('../src/clones').stopClone(username);
+    } catch (e) {
+      return res.status(400).json({ ok: false, error: `Clone band nahi hua: ${(e && e.message) || e}` });
+    }
+    console.log(`[admin-web] clone bot stopped from web panel: @${username}`);
+    return res.json({ ok: true, clones: require('../src/clones').listClones() });
   });
 
   api.get('/screenshots/:file', (req, res) => {

@@ -2131,7 +2131,7 @@ async function getWinnersList() {
 function pickPackPhoto() {
   if (process.env.PACK_PHOTO_PATH) return process.env.PACK_PHOTO_PATH;
   try {
-    const dir = path.join(__dirname, '..', 'data', 'pack-photos');
+    const dir = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'pack-photos');
     const files = fs.readdirSync(dir).filter((f) => /\.(jpe?g|png)$/i.test(f));
     if (files.length) return path.join(dir, files[Math.floor(Math.random() * files.length)]);
   } catch (_) {}

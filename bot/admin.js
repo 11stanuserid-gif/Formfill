@@ -176,7 +176,7 @@ async function showNames(ctx) {
   await show(ctx, `📛 Names Database\n\nTotal stored names: ${n}\nA random name from these is picked for each form.`, backKeyboard('adm:menu'));
 }
 
-const PACK_PHOTO_DIR = path.join(__dirname, '..', 'data', 'pack-photos');
+const PACK_PHOTO_DIR = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'pack-photos');
 function listPackPhotos() {
   try {
     return fs.readdirSync(PACK_PHOTO_DIR).filter((f) => /\.(jpe?g|png)$/i.test(f));

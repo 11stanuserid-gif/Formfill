@@ -135,9 +135,9 @@
   });
 
   $('logout-btn').addEventListener('click', function () {
-    // No logout endpoint — clear the view; cookie expires server-side.
-    // Reloading forces a fresh /api/me check.
-    window.location.reload();
+    api('/api/logout', { method: 'POST', body: '{}' })
+      .catch(function () {})
+      .finally(function () { window.location.reload(); });
   });
 
   // ---------- tabs ----------
@@ -154,6 +154,12 @@
       else if (tab === 'names') loadNames();
       else if (tab === 'orders') loadOrders();
       else if (tab === 'users') loadUsers();
+      else if (tab === 'broadcast') { /* kuch load nahi karna */ }
+      else if (tab === 'batchcodes') loadBatchCodes();
+      else if (tab === 'packphoto') loadPackPhotos();
+      else if (tab === 'keys') loadKeys();
+      else if (tab === 'channels') loadChannels();
+      else if (tab === 'clones') loadClones();
       else if (tab === 'settings') loadSettings();
     });
   });
@@ -170,6 +176,12 @@
       $('stat-successRate').textContent = s.successRate != null ? (Number(s.successRate).toFixed(1) + '%') : '—';
       $('stat-totalUsers').textContent = s.totalUsers != null ? s.totalUsers : '—';
       $('stat-totalNames').textContent = s.totalNames != null ? s.totalNames : '—';
+      $('stat-totalWins').textContent = s.totalWins != null ? s.totalWins : '—';
+      $('stat-todayOrders').textContent = s.todayOrders != null ? s.todayOrders : '—';
+      $('stat-proxyRoute').textContent = (s.proxyRouteOrders || 0) + ' (✅ ' + (s.proxyRouteSuccess || 0) + ')';
+      $('stat-browserRoute').textContent = (s.browserRouteOrders || 0) + ' (✅ ' + (s.browserRouteSuccess || 0) + ')';
+      $('stat-userPanel').textContent = s.userPanelOn ? '🟢 ON' : '🔴 OFF';
+      $('stat-browser').textContent = s.browserOn ? '🟢 ON' : '🔴 OFF';
     }).catch(function (err) { showMsg(err.message, 'error'); });
 
     api('/api/orders').then(function (orders) {
@@ -286,16 +298,25 @@
       $('names-count').textContent = 'Total: ' + namesTotal.toLocaleString('en-IN') + ' names';
       var body = $('names-body');
       if (!rows.length) {
-        body.innerHTML = '<tr><td colspan="5" class="empty">Koi name nahi mila.</td></tr>';
+        body.innerHTML = '<tr><td colspan="6" class="empty">Koi name nahi mila.</td></tr>';
       } else {
         body.innerHTML = rows.map(function (n) {
           return '<tr><td>' + escapeHtml(n.id) + '</td>' +
             '<td>' + escapeHtml(n.first_name) + '</td>' +
             '<td>' + escapeHtml(n.last_name) + '</td>' +
             '<td>' + escapeHtml(n.full_name || ((n.first_name || '') + ' ' + (n.last_name || '')).trim()) + '</td>' +
-            '<td>' + escapeHtml(n.gender || '—') + '</td></tr>';
+            '<td>' + escapeHtml(n.gender || '—') + '</td>' +
+          '<td><button class="btn btn-danger btn-small" data-name-del="' + escapeHtml(n.id) + '">Delete</button></td></tr>';
         }).join('');
       }
+      body.querySelectorAll('[data-name-del]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          if (!window.confirm('Ye name delete kar dun?')) return;
+          api('/api/names/' + encodeURIComponent(btn.getAttribute('data-name-del')), { method: 'DELETE' })
+            .then(function () { showMsg('Name delete ho gaya.', 'ok'); loadNames(); })
+            .catch(function (err) { showMsg(err.message, 'error'); });
+        });
+      });
       var page = Math.floor(namesOffset / PAGE_SIZE) + 1;
       var pages = Math.max(1, Math.ceil(namesTotal / PAGE_SIZE));
       $('names-page-info').textContent = 'Page ' + page + ' of ' + pages;
@@ -362,7 +383,7 @@
     api('/api/orders').then(function (orders) {
       var body = $('orders-body');
       if (!orders || !orders.length) {
-        body.innerHTML = '<tr><td colspan="9" class="empty">Abhi tak koi order nahi hai.</td></tr>';
+        body.innerHTML = '<tr><td colspan="10" class="empty">Abhi tak koi order nahi hai.</td></tr>';
         return;
       }
       body.innerHTML = orders.map(function (o) {
@@ -374,14 +395,47 @@
           '<td>' + escapeHtml(o.name_used || '—') + '</td>' +
           '<td>' + escapeHtml(o.email_used || '—') + '</td>' +
           '<td><div class="truncate" title="' + escapeHtml(o.result_text || '') + '">' + escapeHtml(o.result_text || '—') + '</div></td>' +
-          '<td>' + escapeHtml(fmtDate(o.created_at)) + '</td></tr>';
+          '<td>' + escapeHtml(fmtDate(o.created_at)) + '</td>' +
+          '<td><button class="btn btn-secondary btn-small" data-order-detail="' + escapeHtml(o.id) + '">Detail</button></td></tr>';
       }).join('');
+      body.querySelectorAll('[data-order-detail]').forEach(function (btn) {
+        btn.addEventListener('click', function () { loadOrderDetail(btn.getAttribute('data-order-detail')); });
+      });
     }).catch(function (err) { showMsg(err.message, 'error'); });
   }
 
+  function loadOrderDetail(id) {
+    api('/api/orders/' + encodeURIComponent(id)).then(function (o) {
+      $('order-detail-title').textContent = 'Order #' + o.id + ' — ' + (o.status || '');
+      var rows = [
+        ['User', (o.username ? '@' + o.username : '') + ' (' + o.user_telegram_id + ')'],
+        ['Form', o.form_name || o.form_id],
+        ['Phone', o.phone || '—'],
+        ['Name Used', o.name_used || '—'],
+        ['Email Used', o.email_used || '—'],
+        ['Route', o.route || '—'],
+        ['Win', o.win === 1 ? '🏆 YES' : (o.win === 0 ? 'No' : '—')],
+        ['Result', o.result_text || '—'],
+        ['Error', o.error || '—'],
+        ['Date', fmtDate(o.created_at)],
+      ];
+      var html = rows.map(function (r) {
+        return '<div><strong>' + escapeHtml(r[0]) + ':</strong> ' + escapeHtml(r[1]) + '</div>';
+      }).join('');
+      if (o.screenshot_file) {
+        html += '<div style="margin-top:10px;"><img src="/api/screenshots/' + encodeURIComponent(o.screenshot_file) + '" style="max-width:100%; border-radius:8px; border:1px solid var(--border);"></div>';
+      }
+      $('order-detail-body').innerHTML = html;
+      $('order-detail-card').style.display = 'block';
+      $('order-detail-card').scrollIntoView({ behavior: 'smooth' });
+    }).catch(function (err) { showMsg(err.message, 'error'); });
+  }
+  $('order-detail-close').addEventListener('click', function () { $('order-detail-card').style.display = 'none'; });
+
   // ---------- users ----------
   function loadUsers() {
-    api('/api/users').then(function (users) {
+    var q = ($('users-search') && $('users-search').value.trim()) || '';
+    api('/api/users' + (q ? '?search=' + encodeURIComponent(q) : '')).then(function (users) {
       var body = $('users-body');
       if (!users || !users.length) {
         body.innerHTML = '<tr><td colspan="7" class="empty">Abhi tak koi user nahi hai.</td></tr>';
@@ -430,6 +484,8 @@
   function loadSettings() {
     api('/api/settings').then(function (s) {
       setBadge($('set-botToken'), !!s.botTokenSet);
+      $('set-botToken').textContent = s.botTokenMasked || '—';
+      $('set-admin-id').textContent = s.adminId || '—';
       setBadge($('set-emailApiKey'), !!s.emailApiKeySet);
       setBadge($('set-captchaApiKey'), !!s.captchaApiKeySet);
       $('set-emailBase').textContent = 'Base URL: ' + (s.emailApiBase || '—');
@@ -439,7 +495,286 @@
       domainEl.textContent = domain ? domain : 'Not set';
       domainEl.className = 'badge ' + (domain ? 'badge-set' : 'badge-notset');
     }).catch(function (err) { showMsg(err.message, 'error'); });
+    api('/api/bot-info').then(function (info) {
+      $('set-bot-username').textContent = info.ok ? ('@' + info.username) : 'Bot verify nahi hua';
+    }).catch(function () { $('set-bot-username').textContent = '—'; });
   }
+
+
+  // ---------- name add ----------
+  $('name-add-btn').addEventListener('click', function () {
+    var first = $('name-add-first').value.trim();
+    if (!first) { showMsg('First name dalo.', 'error'); return; }
+    api('/api/names', { method: 'POST', body: JSON.stringify({
+      first_name: first, last_name: $('name-add-last').value.trim(), gender: $('name-add-gender').value
+    }) }).then(function () {
+      showMsg('Name add ho gaya.', 'ok');
+      $('name-add-first').value = ''; $('name-add-last').value = '';
+      loadNames();
+    }).catch(function (err) { showMsg(err.message, 'error'); });
+  });
+
+  // ---------- users search ----------
+  $('users-search-btn').addEventListener('click', loadUsers);
+  $('users-search').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); loadUsers(); }
+  });
+
+  // ---------- broadcast ----------
+  $('broadcast-preview-btn').addEventListener('click', function () {
+    var message = $('broadcast-message').value.trim();
+    if (!message) { showMsg('Pehle message likho.', 'error'); return; }
+    api('/api/broadcast/preview', { method: 'POST', body: JSON.stringify({ message: message }) })
+      .then(function (d) {
+        $('broadcast-preview-text').textContent = '📢 ' + d.total + ' users ko ye jayega:\n\n' + d.message;
+        $('broadcast-preview-text').style.whiteSpace = 'pre-wrap';
+        $('broadcast-preview').style.display = 'block';
+        $('broadcast-result').textContent = '';
+      }).catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  $('broadcast-cancel-btn').addEventListener('click', function () {
+    $('broadcast-preview').style.display = 'none';
+  });
+  $('broadcast-send-btn').addEventListener('click', function () {
+    var btn = $('broadcast-send-btn');
+    btn.disabled = true; btn.textContent = 'Bhej raha hoon…';
+    api('/api/broadcast', { method: 'POST', body: JSON.stringify({ message: $('broadcast-message').value.trim(), confirm: true }) })
+      .then(function (d) {
+        $('broadcast-preview').style.display = 'none';
+        $('broadcast-result').textContent = '✅ Broadcast ho gaya — Sent: ' + d.sent + ', Failed: ' + d.failed + ', Total: ' + d.total;
+        showMsg('Broadcast ho gaya.', 'ok');
+      }).catch(function (err) { showMsg(err.message, 'error'); })
+      .finally(function () { btn.disabled = false; btn.textContent = '✅ Haan, sabko bhejo'; });
+  });
+
+  // ---------- batch codes ----------
+  function loadBatchCodes() {
+    api('/api/batch-codes').then(function (d) {
+      var codes = d.codes || [];
+      $('batch-list').innerHTML = codes.length ? codes.map(function (c) {
+        return '<div class="settings-row"><div><div class="key">' + escapeHtml(c) + '</div></div>' +
+          '<button class="btn btn-danger btn-small" data-batch-del="' + escapeHtml(c) + '">🗑 Remove</button></div>';
+      }).join('') : '<p class="empty">Koi batch code nahi hai.</p>';
+      $('batch-list').querySelectorAll('[data-batch-del]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          if (!window.confirm('Batch code ' + btn.getAttribute('data-batch-del') + ' hata dun?')) return;
+          api('/api/batch-codes/' + encodeURIComponent(btn.getAttribute('data-batch-del')), { method: 'DELETE' })
+            .then(function () { showMsg('Batch code hat gaya.', 'ok'); loadBatchCodes(); })
+            .catch(function (err) { showMsg(err.message, 'error'); });
+        });
+      });
+    }).catch(function (err) { showMsg(err.message, 'error'); });
+  }
+  $('batch-add-btn').addEventListener('click', function () {
+    var code = $('batch-add-input').value.trim();
+    if (!code) { showMsg('Batch code dalo.', 'error'); return; }
+    api('/api/batch-codes', { method: 'POST', body: JSON.stringify({ code: code }) })
+      .then(function () { showMsg('Batch code add ho gaya.', 'ok'); $('batch-add-input').value = ''; loadBatchCodes(); })
+      .catch(function (err) { showMsg(err.message, 'error'); });
+  });
+
+  // ---------- pack photo ----------
+  function loadPackPhotos() {
+    api('/api/pack-photos').then(function (d) {
+      var photos = d.photos || [];
+      $('pack-list').innerHTML = photos.length
+        ? '<p style="margin-bottom:12px;">Rotation me <strong>' + photos.length + '</strong> asli pack photo(s) hain.</p>' +
+          photos.map(function (ph) {
+            return '<div class="settings-row"><div style="display:flex; gap:12px; align-items:center;">' +
+              '<img src="/api/pack-photos/' + encodeURIComponent(ph.file) + '" style="width:64px; height:64px; object-fit:cover; border-radius:8px; border:1px solid var(--border);">' +
+              '<div><div class="key">' + escapeHtml(ph.file) + '</div><div class="val">' + Math.round((ph.size || 0) / 1024) + ' KB</div></div></div>' +
+              '<button class="btn btn-danger btn-small" data-pack-del="' + escapeHtml(ph.file) + '">🗑 Remove</button></div>';
+          }).join('')
+        : '<p class="empty">Abhi koi asli pack photo nahi hai — placeholder chal raha hai. Upar se asli photo upload karo.</p>';
+      $('pack-list').querySelectorAll('[data-pack-del]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          if (!window.confirm('Ye photo hata dun?')) return;
+          api('/api/pack-photos/' + encodeURIComponent(btn.getAttribute('data-pack-del')), { method: 'DELETE' })
+            .then(function () { showMsg('Photo hat gayi.', 'ok'); loadPackPhotos(); })
+            .catch(function (err) { showMsg(err.message, 'error'); });
+        });
+      });
+    }).catch(function (err) { showMsg(err.message, 'error'); });
+  }
+  $('pack-upload-btn').addEventListener('click', function () {
+    var input = $('pack-file');
+    if (!input.files || !input.files[0]) { showMsg('Pehle photo chuno.', 'error'); return; }
+    var file = input.files[0];
+    if (file.size > 2 * 1024 * 1024) { showMsg('Photo 2 MB se badi hai — chhoti photo dalo.', 'error'); return; }
+    var reader = new FileReader();
+    reader.onload = function () {
+      api('/api/pack-photos', { method: 'POST', body: JSON.stringify({ data_base64: String(reader.result || '') }) })
+        .then(function () { showMsg('Pack photo upload ho gayi.', 'ok'); input.value = ''; loadPackPhotos(); })
+        .catch(function (err) { showMsg(err.message, 'error'); });
+    };
+    reader.readAsDataURL(file);
+  });
+  $('pack-clear-btn').addEventListener('click', function () {
+    if (!window.confirm('Saari pack photos hata dun? Phir placeholder chalega.')) return;
+    api('/api/pack-photos/clear', { method: 'POST', body: JSON.stringify({ confirm: true }) })
+      .then(function () { showMsg('Saari photos hat gayin.', 'ok'); loadPackPhotos(); })
+      .catch(function (err) { showMsg(err.message, 'error'); });
+  });
+
+  // ---------- keys + toggles ----------
+  var toggleState = { browserOn: true, resultImageOn: true, userPanelOn: true };
+  function paintToggles() {
+    $('toggle-browser').textContent = toggleState.browserOn ? '🟢 Browser: ON (band karne ko dabao)' : '🔴 Browser: OFF (chalu karne ko dabao)';
+    $('toggle-result-image').textContent = toggleState.resultImageOn ? '🟢 Result Image: ON' : '🔴 Result Image: OFF';
+    $('toggle-user-panel').textContent = toggleState.userPanelOn ? '🟢 User Panel: ON' : '🔴 User Panel: OFF';
+  }
+  function loadKeys() {
+    api('/api/settings').then(function (s) {
+      $('keys-captcha-masked').textContent = s.arkoseCaptchaKeyMasked || 'not set';
+      $('keys-proxy-masked').textContent = s.arkoseProxyKeyMasked || 'not set';
+      $('keys-base-current').textContent = s.arkoseBase || '—';
+      toggleState = { browserOn: !!s.browserOn, resultImageOn: !!s.resultImageOn, userPanelOn: !!s.userPanelOn };
+      paintToggles();
+    }).catch(function (err) { showMsg(err.message, 'error'); });
+  }
+  $('keys-save-btn').addEventListener('click', function () {
+    var payload = {
+      arkose_captcha_key: $('keys-captcha-input').value.trim(),
+      arkose_proxy_key: $('keys-proxy-input').value.trim(),
+      arkose_base: $('keys-base-input').value.trim(),
+    };
+    if (!payload.arkose_captcha_key && !payload.arkose_proxy_key && !payload.arkose_base) {
+      showMsg('Kuch dala hi nahi — jo change karna hai wo bharo.', 'error'); return;
+    }
+    api('/api/settings/keys', { method: 'POST', body: JSON.stringify(payload) })
+      .then(function () {
+        showMsg('Keys save ho gayin — turant live hain.', 'ok');
+        $('keys-captcha-input').value = ''; $('keys-proxy-input').value = ''; $('keys-base-input').value = '';
+        loadKeys();
+      }).catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  function sendToggle(payload) {
+    api('/api/settings/toggles', { method: 'POST', body: JSON.stringify(payload) })
+      .then(function (d) {
+        toggleState = { browserOn: !!d.browserOn, resultImageOn: !!d.resultImageOn, userPanelOn: !!d.userPanelOn };
+        paintToggles();
+        showMsg('Setting live ho gayi.', 'ok');
+      }).catch(function (err) { showMsg(err.message, 'error'); });
+  }
+  $('toggle-browser').addEventListener('click', function () { sendToggle({ browser_on: !toggleState.browserOn }); });
+  $('toggle-result-image').addEventListener('click', function () { sendToggle({ result_image_on: !toggleState.resultImageOn }); });
+  $('toggle-user-panel').addEventListener('click', function () {
+    if (toggleState.userPanelOn && !window.confirm('User Panel band kar dun? Sirf admin bot chala payega, baaki sabko maintenance message milega.')) return;
+    sendToggle({ user_panel_on: !toggleState.userPanelOn });
+  });
+
+  // ---------- channels ----------
+  var channelsGateOn = false;
+  function paintChannels(d) {
+    var channels = d.channels || [];
+    channelsGateOn = !!d.gateOn;
+    $('channels-gate-status').textContent = channelsGateOn
+      ? ('🟢 Gate ON — naye users ko ' + channels.length + ' channel(s) join karne padte hain')
+      : '🔴 Gate OFF — naye users ko seedha access milta hai';
+    $('channels-gate-btn').textContent = channelsGateOn ? 'Gate OFF karo' : 'Gate ON karo';
+    $('channels-list').innerHTML = channels.length ? channels.map(function (c) {
+      return '<div class="settings-row"><div><div class="key">' + escapeHtml(c.title || c.username) + '</div>' +
+        '<div class="val">@' + escapeHtml(c.username) + '</div></div>' +
+        '<button class="btn btn-danger btn-small" data-channel-del="' + escapeHtml(c.username) + '">🗑 Remove</button></div>';
+    }).join('') : '<p class="empty">Koi channel nahi hai — gate band hai.</p>';
+    $('channels-list').querySelectorAll('[data-channel-del]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!window.confirm('@' + btn.getAttribute('data-channel-del') + ' hata dun?')) return;
+        api('/api/channels/' + encodeURIComponent(btn.getAttribute('data-channel-del')), { method: 'DELETE' })
+          .then(function (dd) { showMsg('Channel hat gaya.', 'ok'); paintChannels(dd); })
+          .catch(function (err) { showMsg(err.message, 'error'); });
+      });
+    });
+  }
+  function loadChannels() {
+    api('/api/channels').then(paintChannels).catch(function (err) { showMsg(err.message, 'error'); });
+  }
+  $('channel-add-btn').addEventListener('click', function () {
+    var username = $('channel-add-input').value.trim();
+    if (!username) { showMsg('Channel username dalo.', 'error'); return; }
+    var btn = $('channel-add-btn');
+    btn.disabled = true; btn.textContent = 'Check kar raha hoon…';
+    api('/api/channels', { method: 'POST', body: JSON.stringify({ username: username }) })
+      .then(function (d) {
+        $('channel-add-input').value = '';
+        paintChannels(d);
+        if (d.warning) showMsg('⚠️ ' + d.warning, 'error');
+        else showMsg('✅ Channel add ho gaya, bot admin hai — gate live hai.', 'ok');
+      }).catch(function (err) { showMsg(err.message, 'error'); })
+      .finally(function () { btn.disabled = false; btn.textContent = '➕ Add Channel'; });
+  });
+  $('channels-gate-btn').addEventListener('click', function () {
+    api('/api/channels/gate', { method: 'POST', body: JSON.stringify({ on: !channelsGateOn }) })
+      .then(function (d) { paintChannels(d); showMsg(d.gateOn ? 'Gate ON ho gaya.' : 'Gate OFF ho gaya.', 'ok'); })
+      .catch(function (err) { showMsg(err.message, 'error'); });
+  });
+
+  // ---------- clones ----------
+  function paintClones(d) {
+    var clones = d.clones || [];
+    $('clones-list').innerHTML = clones.length ? clones.map(function (u) {
+      return '<div class="settings-row"><div><div class="key">@' + escapeHtml(u) + '</div><div class="val">Chal raha hai</div></div>' +
+        '<button class="btn btn-danger btn-small" data-clone-del="' + escapeHtml(u) + '">🗑 Band karo</button></div>';
+    }).join('') : '<p class="empty">Abhi koi clone bot nahi chal raha.</p>';
+    $('clones-list').querySelectorAll('[data-clone-del]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!window.confirm('Clone bot @' + btn.getAttribute('data-clone-del') + ' band kar dun?')) return;
+        api('/api/clones/' + encodeURIComponent(btn.getAttribute('data-clone-del')), { method: 'DELETE' })
+          .then(function (dd) { showMsg('Clone band ho gaya.', 'ok'); paintClones(dd); })
+          .catch(function (err) { showMsg(err.message, 'error'); });
+      });
+    });
+  }
+  function loadClones() {
+    api('/api/clones').then(paintClones).catch(function (err) { showMsg(err.message, 'error'); });
+  }
+  $('clone-add-btn').addEventListener('click', function () {
+    var token = $('clone-token-input').value.trim();
+    if (!token) { showMsg('Clone bot ka token dalo.', 'error'); return; }
+    var btn = $('clone-add-btn');
+    btn.disabled = true; btn.textContent = 'Chalu kar raha hoon…';
+    api('/api/clones', { method: 'POST', body: JSON.stringify({ token: token }) })
+      .then(function (d) {
+        $('clone-token-input').value = '';
+        paintClones(d);
+        showMsg('✅ Clone bot live hai: @' + d.username, 'ok');
+      }).catch(function (err) { showMsg(err.message, 'error'); })
+      .finally(function () { btn.disabled = false; btn.textContent = '➕ Clone Chalu Karo'; });
+  });
+
+  // ---------- settings: token / admin id / password ----------
+  $('set-bot-token-btn').addEventListener('click', function () {
+    var token = $('set-bot-token-input').value.trim();
+    if (!token) { showMsg('Naya bot token dalo.', 'error'); return; }
+    if (!window.confirm('Bot token change kar dun? Bot naye token par live restart hoga.')) return;
+    var btn = $('set-bot-token-btn');
+    btn.disabled = true; btn.textContent = 'Verify + restart…';
+    api('/api/settings/bot-token', { method: 'POST', body: JSON.stringify({ bot_token: token }) })
+      .then(function (d) {
+        $('set-bot-token-input').value = '';
+        showMsg('✅ Bot naye token par live hai: @' + d.username, 'ok');
+        loadSettings();
+      }).catch(function (err) { showMsg(err.message, 'error'); })
+      .finally(function () { btn.disabled = false; btn.textContent = 'Token Change Karo'; });
+  });
+  $('set-admin-id-btn').addEventListener('click', function () {
+    var adminId = $('set-admin-id-input').value.trim();
+    if (!adminId) { showMsg('Naya admin ID dalo.', 'error'); return; }
+    if (!window.confirm('Admin ID ' + adminId + ' kar dun? Purana admin panel band ho jayega.')) return;
+    api('/api/settings/admin-id', { method: 'POST', body: JSON.stringify({ admin_id: adminId }) })
+      .then(function () { showMsg('✅ Admin ID change ho gaya — turant live hai.', 'ok'); $('set-admin-id-input').value = ''; loadSettings(); })
+      .catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  $('set-pass-btn').addEventListener('click', function () {
+    var current = $('set-pass-current').value;
+    var next = $('set-pass-new').value;
+    if (!current || !next) { showMsg('Purana aur naya dono password dalo.', 'error'); return; }
+    api('/api/settings/password', { method: 'POST', body: JSON.stringify({ current_password: current, new_password: next }) })
+      .then(function () {
+        showMsg('✅ Website password change ho gaya.', 'ok');
+        $('set-pass-current').value = ''; $('set-pass-new').value = '';
+      }).catch(function (err) { showMsg(err.message, 'error'); });
+  });
 
   // ---------- boot ----------
   checkLogin();
