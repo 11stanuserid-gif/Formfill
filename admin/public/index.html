@@ -518,6 +518,22 @@
         <p class="val" id="cr-email-test-result" style="margin-top:10px;"></p>
       </div>
       <div class="card">
+        <h3>📦 Ready Stock — pehle se bane account</h3>
+        <p class="hint">Admin stock bhar kar rakhta hai, user Auto Create → 📦 Ready Stock se turant le leta hai — banne ka intezaar nahi. Bot se bana kar bharna Telegram se hota hai (/admin → 🆕 Auto Create → 📦 Stock → 🏭 Stock Bharo). Yahan haath se account dal sakte ho aur stock saaf kar sakte ho. Password encrypted rehta hai, list me masked dikhta hai — poora sirf lene wale ko milta hai.</p>
+        <div id="cr-stock-counts">Loading…</div>
+        <h3 style="margin-top:16px;">✍️ Haath Se Stock Dalo</h3>
+        <div class="form-grid">
+          <div><label for="cr-stock-site">Site</label><select id="cr-stock-site"></select></div>
+        </div>
+        <div style="margin-top:10px;"><label for="cr-stock-accounts">Account (har line me ek: username | email | password)</label>
+        <textarea id="cr-stock-accounts" rows="4" style="width:100%;" placeholder="rahul123 | rahul@example.com | password123" autocomplete="off"></textarea></div>
+        <div class="btn-row"><button class="btn" id="cr-stock-add-btn">📦 Stock Me Dalo</button></div>
+        <h3 style="margin-top:16px;">📋 Stock List (password masked)</h3>
+        <div id="cr-stock-list">Loading…</div>
+        <h3 style="margin-top:16px;">🧾 Stock Hisaab — kis ko kab diye</h3>
+        <div id="cr-stock-given">Loading…</div>
+      </div>
+      <div class="card">
         <h3>👥 Manager Report — kis manager ko kitne account mile</h3>
         <p class="hint">Bulk account manager ke naam/tag ke saath bante hain. Yahan har manager ka kul hisaab dikhta hai.</p>
         <div id="cr-managers">Loading…</div>

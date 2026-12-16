@@ -873,6 +873,12 @@ function createAdminApp() {
       email: emailApi.emailApiStatus(),
       runs: createSites.listRuns(30),
       managers: createSites.managerReport(50),
+      // Ready Stock: ginti + list (password masked) + diya hisaab.
+      stock: {
+        counts: createSites.stockCounts(),
+        list: createSites.listStock(null, 50),
+        given: createSites.stockGivenHistory(30),
+      },
     };
   }
   api.get('/create', (req, res) => res.json(createPayload()));
@@ -932,6 +938,47 @@ function createAdminApp() {
   api.post('/create/email/test', async (req, res) => {
     const r = await emailApi.testEmailApi();
     return res.json(r);
+  });
+  // Ready Stock haath se bharna (website se). Bot se bana kar bharna
+  // Telegram /admin se hota hai (page dekh kar sawal poochhne pad sakte
+  // hain). Password yahan se aakar encrypted stock me jata hai, jawab
+  // me kabhi wapas nahi aata.
+  api.post('/create/stock/add', (req, res) => {
+    const siteId = Number(req.body && req.body.site_id);
+    const site = createSites.getSite(siteId);
+    if (!site) return res.status(404).json({ ok: false, error: 'Site nahi mili.' });
+    const text = String((req.body && req.body.accounts) || '');
+    let added = 0;
+    let skipped = 0;
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const parts = line.split('|').map((p) => p.trim());
+      let username = null; let email = null; let password = null;
+      if (parts.length >= 3) {
+        [username, email] = parts;
+        password = parts.slice(2).join('|').trim();
+      } else if (parts.length === 2) {
+        if (parts[0].includes('@')) email = parts[0]; else username = parts[0];
+        password = parts[1];
+      }
+      if (!password || (!username && !email)) { skipped++; continue; }
+      createSites.addStock(site.id, { username, email, password, source: 'manual', createdBy: null });
+      added++;
+    }
+    if (!added) {
+      return res.status(400).json({ ok: false, error: 'Koi account nahi dala. Format: username | email | password (har line me ek).' });
+    }
+    console.log(`[admin-web] stock manual add: ${added} account "${site.name}" me (password masked)`);
+    return res.json({ ...createPayload(), added, skipped });
+  });
+  api.post('/create/stock/clear', (req, res) => {
+    const siteId = Number(req.body && req.body.site_id);
+    const site = createSites.getSite(siteId);
+    if (!site) return res.status(404).json({ ok: false, error: 'Site nahi mili.' });
+    const removed = createSites.clearStock(site.id);
+    console.log(`[admin-web] stock clear: "${site.name}" se ${removed} account mite`);
+    return res.json({ ...createPayload(), removed });
   });
 
   api.get('/screenshots/:file', (req, res) => {

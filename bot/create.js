@@ -14,6 +14,10 @@
 // Teen tareeke: 👤 Ek Account (auto), 📦 Bulk Account (kai, manager
 // tag + list/file), ✍️ Manual Account (details user deta hai, bot
 // ek-ek karke poochhta hai — email/OTP bhi user ka, 2026-12-17).
+// Plus 📦 Ready Stock (2026-12-17): admin pehle se account bana kar
+// stock me rakhta hai, user stock se turant leta hai — banne ka
+// intezaar nahi. Stock password DB me encrypted, admin list me
+// masked, poora sirf lene wale ko milta hai.
 const { Markup } = require('telegraf');
 const fs = require('fs');
 const os = require('os');
@@ -46,6 +50,11 @@ const MAX_BULK = 50;
 const manualInput = new Map();
 // userId -> { stop } — chal raha manual run (rokne ke liye)
 const manualJobs = new Map();
+// userId -> { step, siteId, count, manager } — ready stock lene ke sawal
+const stockInput = new Map();
+// adminId -> { stop } — chal raha stock bharna (rokne ke liye)
+const stockFillJobs = new Map();
+const MAX_STOCK = 50;
 
 function cbtn(text, data) {
   const t = String(text);
@@ -284,15 +293,18 @@ function setupCreate(bot, deps) {
   }
 
   async function showModeChoice(ctx, site) {
+    const stock = createSites.stockCount(site.id);
     await ctx.reply(
       `🆕 "${site.name}" par account banana hai.\n\n` +
       `👤 Ek Account — ek account banega, 1 point katega.\n` +
       `📦 Bulk Account — ek saath kai account (5/10/20/50), manager ke naam ke saath, aakhir me poori list + file milegi. Har safal account par 1 point katega, fail par nahi.\n` +
-      `✍️ Manual Account — bot ek-ek karke tumse email aur details poochhega, tum jo doge wahi bharega. OTP bhi tumse poochhega. 1 point safal hone par katega.`,
+      `✍️ Manual Account — bot ek-ek karke tumse email aur details poochhega, tum jo doge wahi bharega. OTP bhi tumse poochhega. 1 point safal hone par katega.\n` +
+      `📦 Ready Stock — pehle se bane account stock se turant milenge, banne ka intezaar nahi. Abhi stock me ${stock} account hain. Har account par 1 point katega.`,
       Markup.inlineKeyboard([
         [cbtn('👤 Ek Account Banao', `cr:single:${site.id}`)],
         [cbtn('📦 Bulk Account Banao', `cr:bulk:${site.id}`)],
         [cbtn('✍️ Manual Account Banao', `cr:manual:${site.id}`)],
+        [cbtn(`📦 Ready Stock (${stock} hain)`, `cr:stock:${site.id}`)],
         [cbtn('❌ Cancel', 'cr:cancel')],
       ]));
   }
@@ -323,6 +335,7 @@ function setupCreate(bot, deps) {
     await ctx.answerCbQuery().catch(() => {});
     bulkInput.delete(ctx.from.id);
     manualInput.delete(ctx.from.id);
+    stockInput.delete(ctx.from.id);
     await ctx.reply('❌ Cancel kar diya.', mainMenuKeyboard());
   });
 
@@ -365,6 +378,173 @@ function setupCreate(bot, deps) {
       await ctx.reply('Koi manual run nahi chal raha.');
     }
   });
+
+  // --- Ready Stock (user) ----------------------------------------------
+  bot.action(/^cr:stock:(\d+)$/, async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const site = createSites.getSite(Number(ctx.match[1]));
+    if (!site || !site.active || !site.ready) {
+      await ctx.reply('Ye site abhi taiyaar nahi hai.', mainMenuKeyboard());
+      return;
+    }
+    if (!(await canCreate(ctx, 1))) return;
+    const available = createSites.stockCount(site.id);
+    if (!available) {
+      await ctx.reply(
+        `📦 "${site.name}" ke stock me abhi koi account nahi hai.\n\n` +
+        `Chaaho to abhi bana kar dun? Bulk se account ban jayenge, manager ke naam ke saath list milegi.`,
+        Markup.inlineKeyboard([
+          [cbtn('📦 Haan, abhi bana kar do (Bulk)', `cr:bulk:${site.id}`)],
+          [cbtn('❌ Cancel', 'cr:cancel')],
+        ]));
+      return;
+    }
+    stockInput.set(ctx.from.id, { step: 'count', siteId: site.id });
+    const pts = isAdminUser(ctx.from.id) ? 'Unlimited' : String(db.getPoints(ctx.from.id));
+    await ctx.reply(
+      `📦 Ready Stock — "${site.name}"\n\nStock me ${available} account taiyaar hain, turant mil jayenge.\n` +
+      `Kitne account chahiye? Number chuno ya khud likh kar bhejo (1-${MAX_STOCK}).\n` +
+      `🪙 Tumhare points: ${pts} (har account = 1 point)`,
+      Markup.inlineKeyboard([
+        [cbtn('1', 'cr:stockcount:1'), cbtn('5', 'cr:stockcount:5')],
+        [cbtn('10', 'cr:stockcount:10'), cbtn('20', 'cr:stockcount:20')],
+        [cbtn('❌ Cancel', 'cr:cancel')],
+      ]));
+  });
+
+  bot.action(/^cr:stockcount:(\d+)$/, async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const st = stockInput.get(ctx.from.id);
+    if (!st) { await ctx.reply('Stock setup dobara shuru karo — 🆕 Auto Create Account dabao.', mainMenuKeyboard()); return; }
+    await askStockManager(ctx, st, Number(ctx.match[1]));
+  });
+
+  async function askStockManager(ctx, st, count) {
+    if (!Number.isInteger(count) || count < 1 || count > MAX_STOCK) {
+      await ctx.reply(`Number 1 se ${MAX_STOCK} ke beech bhejo:`);
+      return;
+    }
+    st.count = count;
+    st.step = 'manager';
+    stockInput.set(ctx.from.id, st);
+    await ctx.reply(
+      `📦 Stock se ${count} account milenge.\n\n👥 Manager ka naam/tag bhejo — kis manager ke liye ye account hain?\n` +
+      `(Hisaab me yahi naam dikhega. Manager nahi hai to "skip" bhejo.)`);
+  }
+
+  async function confirmStock(ctx, st) {
+    const site = createSites.getSite(st.siteId);
+    if (!site || !site.ready) {
+      stockInput.delete(ctx.from.id);
+      await ctx.reply('Ye site ab taiyaar nahi hai.', mainMenuKeyboard());
+      return;
+    }
+    const managerLabel = st.manager || '(bina manager)';
+    const available = createSites.stockCount(site.id);
+    if (available < st.count) {
+      await ctx.reply(
+        `📦 Stock me sirf ${available} account bache hain, tumne ${st.count} mange the.\n\n` +
+        (available > 0
+          ? `${available} account stock se dun manager "${managerLabel}" ke liye? Ya ${st.count} abhi bana kar dun (Bulk, thoda time lagega)?`
+          : `Stock khali hai. ${st.count} account abhi bana kar dun (Bulk, thoda time lagega)?`),
+        Markup.inlineKeyboard([
+          ...(available > 0 ? [[cbtn(`✅ Haan, stock se ${available} do`, 'cr:stockfit')]] : []),
+          [cbtn(`📦 ${st.count} abhi bana kar do (Bulk)`, 'cr:stockmake')],
+          [cbtn('❌ Cancel', 'cr:cancel')],
+        ]));
+      return;
+    }
+    if (!isAdminUser(ctx.from.id) && db.getPoints(ctx.from.id) < st.count) {
+      const can = db.getPoints(ctx.from.id);
+      await ctx.reply(
+        `🪙 Tumhare paas ${can} points hain, isliye stock se abhi ${can} account mil sakte hain (${st.count} mange the).\n\n` +
+        `${can} account dun manager "${managerLabel}" ke liye?`,
+        Markup.inlineKeyboard([
+          ...(can >= 1 ? [[cbtn(`✅ Haan, ${can} account do`, 'cr:stockfit')]] : []),
+          [cbtn('❌ Cancel', 'cr:cancel')],
+        ]));
+      return;
+    }
+    await ctx.reply(
+      `📦 Ready Stock taiyaar hai:\n🌐 Site: ${site.name}\n🔢 Account: ${st.count} (stock me ${available} hain)\n👥 Manager: ${managerLabel}\n` +
+      `🪙 Points: ${isAdminUser(ctx.from.id) ? 'admin exempt, nahi katega' : `${st.count} katega`}\n\nStock se dun?`,
+      Markup.inlineKeyboard([
+        [cbtn('✅ Haan, Stock Se Do', 'cr:stockgo')],
+        [cbtn('❌ Cancel', 'cr:cancel')],
+      ]));
+  }
+
+  bot.action('cr:stockfit', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const st = stockInput.get(ctx.from.id);
+    if (!st || !st.count) { await ctx.reply('Stock setup dobara shuru karo.', mainMenuKeyboard()); return; }
+    const available = createSites.stockCount(st.siteId);
+    const can = isAdminUser(ctx.from.id) ? st.count : db.getPoints(ctx.from.id);
+    st.count = Math.min(st.count, available, can);
+    if (!st.count) { stockInput.delete(ctx.from.id); await ctx.reply('Stock ya points nahi hain.', mainMenuKeyboard()); return; }
+    await giveStock(ctx, st);
+  });
+
+  bot.action('cr:stockgo', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const st = stockInput.get(ctx.from.id);
+    if (!st || !st.count) { await ctx.reply('Stock setup dobara shuru karo — 🆕 Auto Create Account dabao.', mainMenuKeyboard()); return; }
+    await giveStock(ctx, st);
+  });
+
+  // Stock kam pade to wahi count/manager lekar Bulk bana kar do.
+  bot.action('cr:stockmake', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const st = stockInput.get(ctx.from.id);
+    if (!st || !st.count) { await ctx.reply('Stock setup dobara shuru karo.', mainMenuKeyboard()); return; }
+    stockInput.delete(ctx.from.id);
+    if (!(await canCreate(ctx, 1))) return;
+    bulkInput.set(ctx.from.id, { step: 'confirm', siteId: st.siteId, count: st.count, manager: st.manager || null });
+    await confirmBulk(ctx, bulkInput.get(ctx.from.id));
+  });
+
+  async function giveStock(ctx, st) {
+    const userId = ctx.from.id;
+    stockInput.delete(userId);
+    const site = createSites.getSite(st.siteId);
+    if (!site || !site.active || !site.ready) {
+      await ctx.reply('Ye site ab taiyaar nahi hai.', mainMenuKeyboard());
+      return;
+    }
+    if (!(await canCreate(ctx, st.count))) return;
+    let taken;
+    try {
+      taken = createSites.takeStock(site.id, st.count, { userId, manager: st.manager || null });
+    } catch (e) {
+      console.log(`[create] stock take fail: ${(e && e.message) || e}`);
+      await ctx.reply('❌ Stock se account nahi mil paya, dobara try karo. Point nahi kata.', mainMenuKeyboard());
+      return;
+    }
+    if (!taken.ok) {
+      // Beech me stock khatm ho gaya (kisi aur ne le liya).
+      stockInput.set(userId, st);
+      await confirmStock(ctx, st);
+      return;
+    }
+    // Points stock milne ke baad hi kato (admin exempt).
+    if (!isAdminUser(userId)) db.addPoints(userId, -taken.accounts.length);
+    const managerLabel = st.manager || '(bina manager)';
+    const balance = isAdminUser(userId) ? 'Unlimited' : String(db.getPoints(userId));
+    await sendAccountList(ctx, {
+      site, managerLabel, done: taken.accounts,
+      head: `📦 Ready Stock se mil gaya — "${site.name}"\n👥 Manager: ${managerLabel}\n` +
+        `✅ ${taken.accounts.length} account diye (stock me ab ${taken.available} bache)\n` +
+        `🪙 Points left: ${balance}`,
+      footNote: 'Password sambhal kar rakho — diye gaye account stock se hat gaye hain, dobara nahi milenge.',
+    });
+    if (!isAdminUser(userId)) {
+      const u = db.getUser(userId);
+      ctx.telegram.sendMessage(
+        config.adminId(),
+        `📦 Ready Stock: ${u && u.first_name ? u.first_name : 'User'}${u && u.username ? ' @' + u.username : ''} (${userId}) ne "${site.name}" ke stock se manager "${managerLabel}" ke liye ${taken.accounts.length} account liye (stock me ${taken.available} bache).`
+      ).catch(() => {});
+    }
+  }
 
   bot.action(/^cr:site:(\d+)$/, async (ctx) => {
     await ctx.answerCbQuery().catch(() => {});
@@ -493,6 +673,41 @@ function setupCreate(bot, deps) {
   function csvCell(v) {
     const s = String(v == null ? '' : v);
     return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  // Account list message + txt/csv file (ready stock ke liye; bulk apna
+  // purana rasta rakhta hai). Password sirf is list/file me jata hai.
+  async function sendAccountList(ctx, { site, managerLabel, done, head, footNote }) {
+    const lines = done.map((a, idx) =>
+      `${idx + 1}. ${a.username ? '@' + a.username : '(username nahi)'} | ${a.email || '-'} | Password: ${a.password || '-'}`);
+    let chunk = `${head}\n\n📋 Account list (manager ko bhej do):\n🌐 Site: ${site.name} | 👥 Manager: ${managerLabel}\n`;
+    for (const line of lines) {
+      if ((chunk + line).length > 3500) {
+        await ctx.reply(chunk);
+        chunk = '';
+      }
+      chunk += line + '\n';
+    }
+    chunk += `\n${footNote}`;
+    await ctx.reply(chunk, mainMenuKeyboard());
+    const stamp = new Date().toISOString().slice(0, 10);
+    const safeMgr = managerLabel.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'manager';
+    const txt = [
+      `Site: ${site.name} (${site.url})`,
+      `Manager: ${managerLabel}`,
+      `Date: ${new Date().toISOString()}`,
+      `Account: ${done.length}`,
+      '',
+      ...done.map((a, idx) => `${idx + 1}. Username: ${a.username || '-'} | Email: ${a.email || '-'} | Password: ${a.password || '-'}${a.name ? ` | Naam: ${a.name}` : ''}`),
+    ].join('\n');
+    const csv = ['site,manager,username,email,password,name',
+      ...done.map((a) => [site.name, managerLabel, a.username, a.email, a.password, a.name].map(csvCell).join(','))].join('\n');
+    await ctx.replyWithDocument(
+      { source: Buffer.from(txt, 'utf8'), filename: `accounts-${safeMgr}-${stamp}.txt` },
+      { caption: `📄 ${done.length} account ki list — manager "${managerLabel}" ko bhej do.` }).catch(() => {});
+    await ctx.replyWithDocument(
+      { source: Buffer.from(csv, 'utf8'), filename: `accounts-${safeMgr}-${stamp}.csv` },
+      { caption: '📊 Wahi list CSV me (Excel/Sheet ke liye).' }).catch(() => {});
   }
 
   async function runBulk(ctx, st) {
@@ -649,6 +864,7 @@ function setupCreate(bot, deps) {
       `📝 Form Fill: ${st.formFillOn ? '🟢 ON (button dikh raha hai)' : '🔴 OFF (button chhupa hai)'}\n` +
       `🆕 Auto Create: ${st.autoCreateOn ? '🟢 ON (button dikh raha hai)' : '🔴 OFF (button chhupa hai)'}\n` +
       `🌐 Sites: ${st.sites} (taiyaar ${st.readySites})\n` +
+      `📦 Ready Stock: ${st.stockAvailable || 0} account taiyaar (${st.stockGiven || 0} diye ja chuke)\n` +
       `🧾 Account runs: ${st.runs} (✅ ${st.okRuns} bane)\n` +
       `📧 Email API: ${em.configured ? '✅ set hai' : '❌ set nahi hai'}\n\n` +
       `Setup sirf admin karta hai, ek martaba per site. Uske baad bot bina poochhe account banata hai.`;
@@ -661,6 +877,7 @@ function setupCreate(bot, deps) {
       [cbtn(st.autoCreateOn ? '🆕 Auto Create: ON (OFF karo)' : '🆕 Auto Create: OFF (ON karo)', 'cradm:togglecreate')],
       [cbtn('🌐 Sites / Setup', 'cradm:sites')],
       [cbtn('➕ Nayi Site Setup', 'cradm:addsite')],
+      [cbtn('📦 Stock (ready account)', 'cradm:stock')],
       [cbtn('📧 Email API', 'cradm:email')],
       [cbtn('🧾 Hisaab (kisne kab banaya)', 'cradm:runs')],
       [cbtn('👥 Manager Report', 'cradm:managers')],
@@ -738,7 +955,7 @@ function setupCreate(bot, deps) {
     const lines = runs.map((r) =>
       `${r.status === 'success' ? '✅' : r.status === 'running' ? '⏳' : '❌'} #${r.id} ${r.site_name || '(site delete)'} — ` +
       `${r.tg_name || 'User'}${r.tg_username ? ' @' + r.tg_username : ''} (${r.user_telegram_id})\n` +
-      `   ${String(r.created_at).slice(0, 16)}${r.mode === 'manual' ? ' | ✍️ Manual' : r.mode === 'bulk' ? ' | 📦 Bulk' : ''}${r.manager ? ` | 👥 ${r.manager}` : ''}${r.username ? ` | @${r.username}` : ''}${r.email ? ` | ${r.email}` : ''}`);
+      `   ${String(r.created_at).slice(0, 16)}${r.mode === 'manual' ? ' | ✍️ Manual' : r.mode === 'bulk' ? ' | 📦 Bulk' : r.mode === 'stock' ? ' | 📦 Ready Stock' : r.mode === 'stockfill' ? ' | 🏭 Stock Bharna' : ''}${r.manager ? ` | 👥 ${r.manager}` : ''}${r.username ? ` | @${r.username}` : ''}${r.email ? ` | ${r.email}` : ''}`);
     await show(ctx, `🧾 Hisaab — kisne kab account banaya (latest ${runs.length})\n\n${lines.join('\n\n')}`,
       Markup.inlineKeyboard([[cbtn('⬅️ Back', 'cradm:menu')]]));
   }
@@ -754,6 +971,148 @@ function setupCreate(bot, deps) {
       `   🌐 ${r.sites || '-'} | aakhri: ${String(r.last_at || '').slice(0, 16)}`);
     await show(ctx, `👥 Manager Report — kis manager ko kitne account mile\n\n${lines.join('\n\n')}`,
       Markup.inlineKeyboard([[cbtn('⬅️ Back', 'cradm:menu')]]));
+  }
+
+  async function showStock(ctx) {
+    const counts = createSites.stockCounts();
+    if (!counts.length) {
+      return show(ctx,
+        '📦 Ready Stock\n\nAbhi koi site nahi hai. Pehle site ka setup karo, phir stock bhar sakte ho.',
+        Markup.inlineKeyboard([
+          [cbtn('➕ Nayi Site Setup', 'cradm:addsite')],
+          [cbtn('⬅️ Back', 'cradm:menu')],
+        ]));
+    }
+    const lines = counts.map((c) =>
+      `${c.active ? '✅' : '❌'} ${c.site_name} — 📦 stock me ${c.available} account (${c.given} diye ja chuke)`);
+    const rows = counts.map((c) => [cbtn(`📦 ${c.site_name} (${c.available})`, `cradm:stocksite:${c.site_id}`)]);
+    rows.push([cbtn('🧾 Stock Hisaab (kis ko kab diye)', 'cradm:stockgiven')]);
+    rows.push([cbtn('⬅️ Back', 'cradm:menu')]);
+    await show(ctx,
+      `📦 Ready Stock — pehle se bane account\n\n${lines.join('\n')}\n\n` +
+      `Site chuno: stock bharna (bot bana kar rakhega), haath se account dalna, list dekhna (password masked), ya stock saaf karna.`,
+      Markup.inlineKeyboard(rows));
+  }
+
+  async function showStockSite(ctx, id) {
+    const s = createSites.getSite(id);
+    if (!s) return showStock(ctx);
+    const available = createSites.stockCount(s.id);
+    const given = (createSites.stockCounts().find((c) => c.site_id === s.id) || {}).given || 0;
+    await show(ctx,
+      `📦 Stock — "${s.name}"\n\nStock me taiyaar: ${available} account\nDiye ja chuke: ${given}\n` +
+      `Setup: ${s.ready ? '✅ taiyaar hai' : '❌ setup baki hai (bharne ke liye setup chahiye, haath se phir bhi dal sakte ho)'}`,
+      Markup.inlineKeyboard([
+        ...(s.ready ? [[cbtn('🏭 Stock Bharo (bot bana kar rakhe)', `cradm:stockfill:${s.id}`)]] : []),
+        [cbtn('✍️ Haath Se Account Dalo', `cradm:stockadd:${s.id}`)],
+        [cbtn('📋 Stock List (password masked)', `cradm:stocklist:${s.id}`)],
+        ...(available ? [[cbtn('🧹 Stock Saaf Karo', `cradm:stockclear:${s.id}`)]] : []),
+        [cbtn('⬅️ Stock', 'cradm:stock')],
+      ]));
+  }
+
+  async function showStockList(ctx, id) {
+    const s = createSites.getSite(id);
+    if (!s) return showStock(ctx);
+    const rows = createSites.listStock(s.id, 30);
+    const available = createSites.stockCount(s.id);
+    if (!rows.length) {
+      return show(ctx, `📋 Stock List — "${s.name}"\n\nStock khali hai.`,
+        Markup.inlineKeyboard([[cbtn('⬅️ Stock', `cradm:stocksite:${s.id}`)]]));
+    }
+    const lines = rows.map((r, i) =>
+      `${i + 1}. ${r.username ? '@' + r.username : '(username nahi)'} | ${r.email || '-'} | Password: ${r.password_masked} | ${r.source === 'manual' ? '✍️ haath se' : '🏭 bot ne banaya'}`);
+    await show(ctx,
+      `📋 Stock List — "${s.name}" (${available} account${available > rows.length ? `, pehle ${rows.length} dikha raha hoon` : ''})\n` +
+      `Password suraksha ke liye masked hai — poora sirf lene wale ko milta hai.\n\n${lines.join('\n')}`,
+      Markup.inlineKeyboard([[cbtn('⬅️ Stock', `cradm:stocksite:${s.id}`)]]));
+  }
+
+  async function showStockGiven(ctx) {
+    const rows = createSites.stockGivenHistory(20);
+    if (!rows.length) {
+      return show(ctx, '🧾 Stock Hisaab\n\nAbhi stock se koi account nahi diya gaya.',
+        Markup.inlineKeyboard([[cbtn('⬅️ Stock', 'cradm:stock')]]));
+    }
+    const lines = rows.map((r) =>
+      `📦 ${r.site_name || '(site delete)'} — ${r.tg_name || 'User'}${r.tg_username ? ' @' + r.tg_username : ''} (${r.given_to})\n` +
+      `   ${String(r.given_at || '').slice(0, 16)}${r.given_manager ? ` | 👥 ${r.given_manager}` : ''}${r.username ? ` | @${r.username}` : ''}${r.email ? ` | ${r.email}` : ''}`);
+    await show(ctx, `🧾 Stock Hisaab — kis ko kab diye (latest ${rows.length})\n\n${lines.join('\n\n')}`,
+      Markup.inlineKeyboard([[cbtn('⬅️ Stock', 'cradm:stock')]]));
+  }
+
+  // Admin stock bharna: bulk ki tarah account bana kar stock me rakho.
+  // Admin ke points nahi kat-te. Password sirf encrypted stock me jata
+  // hai — progress/list/log me kabhi nahi.
+  async function runStockFill(ctx, site, total) {
+    const userId = ctx.from.id;
+    if (stockFillJobs.has(userId) || bulkJobs.has(userId) || activeCreateUsers.has(userId)) {
+      await ctx.reply('Ek run pehle se chal raha hai — uska result aane do.', mainMenuKeyboard());
+      return;
+    }
+    if (runningCreates >= MAX_CREATE_RUNS) {
+      await ctx.reply('Abhi saare slot busy hain. Thodi der baad try karo.', mainMenuKeyboard());
+      return;
+    }
+    const job = { stop: false };
+    stockFillJobs.set(userId, job);
+    activeCreateUsers.add(userId);
+    runningCreates++;
+    let made = 0;
+    let failed = 0;
+    const stopKb = Markup.inlineKeyboard([[cbtn('🛑 Stock Bharna Roko', 'cradm:stockstop')]]);
+    const progress = makeProgress(ctx, stopKb);
+    const showProgress = (i, note) => progress(
+      `🏭 Stock bhar raha hai — "${site.name}"\n⏳ ${i}/${total} ho gaya — ✅ ${made} stock me gaye, ❌ ${failed} fail${note ? `\n${note}` : ''}`);
+    try {
+      await showProgress(0, 'Pehla account bana raha hoon...');
+      for (let i = 1; i <= total; i++) {
+        if (job.stop) break;
+        const runId = createSites.startRun(site.id, userId, { mode: 'stockfill' });
+        let result = null;
+        try {
+          const baseAsk = makeAsk(ctx);
+          result = await runCreate({
+            site, mode: 'replay',
+            ask: async (prompt, field, opts) => {
+              if (field && field.kind === 'general') return null;
+              if (field && field.kind === 'accounts') return 'naya';
+              return baseAsk(prompt, field, opts);
+            },
+            askButton: makeAskButton(ctx),
+            progress: async (t) => { await showProgress(i - 1, `Account ${i}/${total}: ${t}`); },
+          });
+        } catch (e) {
+          result = { ok: false, summary: `❌ ${(e && e.message) || e}`, account: {} };
+        }
+        const acc = (result && result.account) || {};
+        if (result && result.ok && acc.password) {
+          createSites.addStock(site.id, {
+            name: acc.name, username: acc.username, email: acc.email,
+            password: acc.password, source: 'auto', createdBy: userId,
+          });
+          createSites.finishRun(runId, { status: 'success', username: acc.username, email: acc.email });
+          made++;
+        } else {
+          createSites.finishRun(runId, {
+            status: 'failed', username: acc.username, email: acc.email,
+            error: (result && result.summary) || 'fail',
+          });
+          failed++;
+        }
+        await showProgress(i);
+      }
+    } finally {
+      stockFillJobs.delete(userId);
+      activeCreateUsers.delete(userId);
+      runningCreates = Math.max(0, runningCreates - 1);
+    }
+    await ctx.reply(
+      `${job.stop ? '🛑 Stock bharna roka gaya' : '🏭 Stock bhar gaya'} — "${site.name}"\n` +
+      `✅ ${made} account stock me gaye, ❌ ${failed} fail\n` +
+      `📦 Stock me ab kul ${createSites.stockCount(site.id)} account taiyaar hain.\n` +
+      `Admin ke points nahi kate. Password stock me encrypted hai, list me masked dikhega.`,
+      mainMenuKeyboard());
   }
 
   bot.action(/^cradm:(.+)$/, async (ctx) => {
@@ -847,6 +1206,54 @@ function setupCreate(bot, deps) {
       }
       if (action === 'runs') return showRuns(ctx);
       if (action === 'managers') return showManagers(ctx);
+      if (action === 'stock') { adminInput.delete(ctx.from.id); return showStock(ctx); }
+      if (action === 'stocksite') return showStockSite(ctx, Number(param));
+      if (action === 'stocklist') return showStockList(ctx, Number(param));
+      if (action === 'stockgiven') return showStockGiven(ctx);
+      if (action === 'stockfill') {
+        const s = createSites.getSite(Number(param));
+        if (!s || !s.ready) return showStock(ctx);
+        adminInput.set(ctx.from.id, { step: 'stockfillcount', siteId: s.id });
+        return show(ctx,
+          `🏭 Stock Bharo — "${s.name}"\n\nKitne account bana kar stock me rakhun? Number bhejo (1-${MAX_STOCK}).\n` +
+          `Abhi stock me ${createSites.stockCount(s.id)} hain. Admin ke points nahi kat-te.`,
+          Markup.inlineKeyboard([[cbtn('❌ Cancel', `cradm:stocksite:${s.id}`)]]));
+      }
+      if (action === 'stockadd') {
+        const s = createSites.getSite(Number(param));
+        if (!s) return showStock(ctx);
+        adminInput.set(ctx.from.id, { step: 'stockadd', siteId: s.id });
+        return show(ctx,
+          `✍️ Haath Se Account Dalo — "${s.name}"\n\n` +
+          `Ek line me ek account bhejo, is format me:\nusername | email | password\n\n` +
+          `Kai account ek saath bhi bhej sakte ho, har line me ek. Password stock me encrypted rahega, yahan dobara nahi dikhega.`,
+          Markup.inlineKeyboard([[cbtn('❌ Cancel', `cradm:stocksite:${s.id}`)]]));
+      }
+      if (action === 'stockclear') {
+        const s = createSites.getSite(Number(param));
+        if (!s) return showStock(ctx);
+        return show(ctx,
+          `🧹 Stock saaf kar dun?\n\n"${s.name}" ke stock me ${createSites.stockCount(s.id)} account hain — saare mit jayenge. Diye gaye account ka hisaab rehta hai.`,
+          Markup.inlineKeyboard([
+            [cbtn('✅ Haan, stock saaf karo', `cradm:stockclearok:${s.id}`)],
+            [cbtn('❌ Nahi', `cradm:stocksite:${s.id}`)],
+          ]));
+      }
+      if (action === 'stockclearok') {
+        const n = createSites.clearStock(Number(param));
+        await ctx.reply(`🧹 Stock saaf ho gaya — ${n} account mite.`);
+        return showStockSite(ctx, Number(param));
+      }
+      if (action === 'stockstop') {
+        const job = stockFillJobs.get(ctx.from.id);
+        if (job) {
+          job.stop = true;
+          await ctx.reply('🛑 Stock bharna rokne ko keh diya — jo account ban raha hai wo pura hoga, phir ruk jayega.');
+        } else {
+          await ctx.reply('Stock nahi bhar raha.');
+        }
+        return;
+      }
     } catch (e) {
       await ctx.reply(`Admin error: ${(e && e.message) || e}`).catch(() => {});
     }
@@ -891,6 +1298,52 @@ function setupCreate(bot, deps) {
           const isSecret = st.keyName === 'EMAIL_API_KEY';
           await ctx.reply(`✅ ${st.keyName} save ho gaya (${isSecret ? config.mask(text) : text}). Turant lag gaya — ab Email API Test dabao.`);
           return showEmail(ctx);
+        }
+        if (st.step === 'stockfillcount') {
+          const n = Number(text.replace(/[^\d]/g, ''));
+          if (!n || n < 1 || n > MAX_STOCK) {
+            await ctx.reply(`Number 1 se ${MAX_STOCK} ke beech bhejo:`);
+            return;
+          }
+          adminInput.delete(ctx.from.id);
+          const site = createSites.getSite(st.siteId);
+          if (!site || !site.ready) { await ctx.reply('Ye site taiyaar nahi hai.'); return; }
+          runStockFill(ctx, site, n)
+            .catch((e) => console.log('[create] stock fill fail:', (e && e.message) || e));
+          return;
+        }
+        if (st.step === 'stockadd') {
+          const site = createSites.getSite(st.siteId);
+          if (!site) { adminInput.delete(ctx.from.id); await ctx.reply('Site nahi mili.'); return; }
+          // Har line: username | email | password (2 hisse ho to
+          // email|password ya username|password). Password yahan
+          // dobara kabhi nahi dikhaya jata.
+          let added = 0;
+          let skipped = 0;
+          for (const rawLine of text.split('\n')) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            const parts = line.split('|').map((p) => p.trim());
+            let username = null; let email = null; let password = null;
+            if (parts.length >= 3) {
+              [username, email] = parts;
+              password = parts.slice(2).join('|').trim();
+            } else if (parts.length === 2) {
+              if (parts[0].includes('@')) email = parts[0]; else username = parts[0];
+              password = parts[1];
+            }
+            if (!password || (!username && !email)) { skipped++; continue; }
+            createSites.addStock(site.id, {
+              username, email, password, source: 'manual', createdBy: ctx.from.id,
+            });
+            added++;
+          }
+          adminInput.delete(ctx.from.id);
+          await ctx.reply(
+            added
+              ? `✅ ${added} account stock me dal diye "${site.name}" ke liye${skipped ? ` (${skipped} line samajh nahi aayi, chhod di)` : ''}.\n📦 Stock me ab kul ${createSites.stockCount(site.id)} account hain. Password encrypted hai, list me masked dikhega.`
+              : `❌ Koi account nahi dala. Format aisa bhejo:\nusername | email | password`);
+          return showStockSite(ctx, site.id);
         }
       } catch (e) {
         adminInput.delete(ctx.from.id);
@@ -939,6 +1392,28 @@ function setupCreate(bot, deps) {
         bst.step = 'confirm';
         bulkInput.set(ctx.from.id, bst);
         await confirmBulk(ctx, bst);
+        return;
+      }
+    }
+    // Ready Stock ke jawab (count / manager naam)
+    const sst = stockInput.get(ctx.from.id);
+    if (sst && !waiters.has(ctx.from.id)) {
+      if (/^(🚀|💰|🎁|🤝|🏆|⚙️|🆕)/.test(text) || text === '/cancel') {
+        stockInput.delete(ctx.from.id);
+        if (text === '/cancel') { await ctx.reply('❌ Stock cancel kar diya.', mainMenuKeyboard()); return; }
+        return next();
+      }
+      if (sst.step === 'count') {
+        const n = Number(text.replace(/[^\d]/g, ''));
+        if (!n) { await ctx.reply(`Number bhejo, 1 se ${MAX_STOCK} ke beech (jaise 5):`); return; }
+        await askStockManager(ctx, sst, n);
+        return;
+      }
+      if (sst.step === 'manager') {
+        sst.manager = /^skip$/i.test(text) ? null : text.slice(0, 40);
+        sst.step = 'confirm';
+        stockInput.set(ctx.from.id, sst);
+        await confirmStock(ctx, sst);
         return;
       }
     }

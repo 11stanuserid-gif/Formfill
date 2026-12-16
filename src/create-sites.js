@@ -10,6 +10,7 @@
 // Agli baar bot wahi flow bina poochhe dohraata hai — naam/DOB/username/
 // password khud banata hai, email Email API se khud leta hai aur OTP/code
 // bhi wahi se padhta hai (src/email-api.js).
+const crypto = require('crypto');
 const db = require('./db');
 
 function ensureTables() {
@@ -42,6 +43,66 @@ function ensureTables() {
   if (!cols.includes('bulk_id')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN bulk_id TEXT');
   // Manual creation (2026-12-17): run ka mode — single | bulk | manual.
   if (!cols.includes('mode')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN mode TEXT');
+  // Ready Account Stock (2026-12-17): pehle se bane account stock me
+  // rehte hain, manager mange to turant milte hain. Password yahan
+  // rakhna padta hai (baad me dena hai) — isliye AES-256-GCM se
+  // encrypted rakha jata hai, plain kabhi nahi. Diya gaya account
+  // status='given' ho jata hai aur dobara kisi ko nahi milta.
+  db.getDb().exec(`
+    CREATE TABLE IF NOT EXISTS create_stock (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      site_id INTEGER NOT NULL,
+      name TEXT,
+      username TEXT,
+      email TEXT,
+      password_enc TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'auto',
+      status TEXT NOT NULL DEFAULT 'available',
+      given_to INTEGER,
+      given_manager TEXT,
+      given_at TEXT,
+      created_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_create_stock_site_status
+      ON create_stock(site_id, status);
+  `);
+}
+
+// --- Stock password encryption ------------------------------------------
+// Key DB settings me ek baar banti hai (random 32 byte). Password DB me
+// sirf encrypted rehta hai; log/hisaab/report me kabhi nahi jata, admin
+// list me masked dikhta hai, poora sirf lene wale ko milta hai.
+function stockKey() {
+  let hex = db.getSetting('stock_enc_key', '');
+  if (!hex || !/^[0-9a-f]{64}$/i.test(hex)) {
+    hex = crypto.randomBytes(32).toString('hex');
+    db.setSetting('stock_enc_key', hex);
+  }
+  return Buffer.from(hex, 'hex');
+}
+
+function encryptPassword(plain) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', stockKey(), iv);
+  const enc = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${enc.toString('base64')}`;
+}
+
+function decryptPassword(stored) {
+  const parts = String(stored || '').split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1') throw new Error('stock password format galat hai');
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm', stockKey(), Buffer.from(parts[1], 'base64'));
+  decipher.setAuthTag(Buffer.from(parts[2], 'base64'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(parts[3], 'base64')), decipher.final(),
+  ]).toString('utf8');
+}
+
+function maskPassword() {
+  return '••••••••';
 }
 
 // --- Mode toggles -------------------------------------------------------
@@ -163,10 +224,140 @@ function managerReport(limit = 50) {
             MAX(r.created_at) AS last_at
      FROM create_runs r
      LEFT JOIN create_sites s ON s.id = r.site_id
+     WHERE COALESCE(r.mode, '') != 'stockfill'
      GROUP BY COALESCE(NULLIF(TRIM(manager), ''), '(bina manager)')
      ORDER BY ok DESC, total DESC
      LIMIT ?`
   ).all(Math.min(200, Math.max(1, Number(limit) || 50)));
+}
+
+// --- Ready Account Stock -------------------------------------------------
+// Admin stock bharta hai (bot bana kar ya haath se dal kar), user stock
+// se turant leta hai. Lene par account 'given' ho jata hai — dobara
+// kisi ko nahi milta. Hisaab create_runs me mode='stock' se jata hai
+// (manager report me bhi gin-ta hai), password wahan kabhi nahi jata.
+function addStock(siteId, { name, username, email, password, source, createdBy }) {
+  ensureTables();
+  if (!password) throw new Error('stock account ke liye password zaroori hai');
+  const r = db.getDb().prepare(
+    `INSERT INTO create_stock (site_id, name, username, email, password_enc, source, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(Number(siteId),
+    name ? String(name).slice(0, 80) : null,
+    username ? String(username).slice(0, 80) : null,
+    email ? String(email).slice(0, 120) : null,
+    encryptPassword(password),
+    source === 'manual' ? 'manual' : 'auto',
+    createdBy || null);
+  return r.lastInsertRowid;
+}
+
+function stockCount(siteId) {
+  ensureTables();
+  return db.getDb().prepare(
+    "SELECT COUNT(*) c FROM create_stock WHERE site_id = ? AND status = 'available'"
+  ).get(Number(siteId)).c;
+}
+
+// Site-wise stock ginti (har site, stock 0 ho tab bhi).
+function stockCounts() {
+  ensureTables();
+  return db.getDb().prepare(
+    `SELECT s.id AS site_id, s.name AS site_name, s.active, s.url,
+            SUM(CASE WHEN st.status = 'available' THEN 1 ELSE 0 END) AS available,
+            SUM(CASE WHEN st.status = 'given' THEN 1 ELSE 0 END) AS given
+     FROM create_sites s
+     LEFT JOIN create_stock st ON st.site_id = s.id
+     GROUP BY s.id
+     ORDER BY s.id`
+  ).all().map((r) => ({ ...r, available: r.available || 0, given: r.given || 0 }));
+}
+
+// Admin list — password hamesha masked, poora kabhi nahi.
+function listStock(siteId, limit = 30) {
+  ensureTables();
+  const rows = siteId
+    ? db.getDb().prepare(
+      `SELECT id, site_id, name, username, email, source, created_at
+       FROM create_stock WHERE site_id = ? AND status = 'available'
+       ORDER BY id LIMIT ?`).all(Number(siteId), Math.min(200, Math.max(1, Number(limit) || 30)))
+    : db.getDb().prepare(
+      `SELECT st.id, st.site_id, st.name, st.username, st.email, st.source, st.created_at,
+              s.name AS site_name
+       FROM create_stock st LEFT JOIN create_sites s ON s.id = st.site_id
+       WHERE st.status = 'available' ORDER BY st.id LIMIT ?`
+    ).all(Math.min(200, Math.max(1, Number(limit) || 30)));
+  return rows.map((r) => ({ ...r, password_masked: maskPassword() }));
+}
+
+// Stock se account lo — atomic: kam ho to kuch nahi milta, kitne bache
+// hain wo batao. Mile hue account 'given' ho jate hain aur hisaab
+// (create_runs, mode='stock') me manager tag ke saath jud jate hain.
+function takeStock(siteId, count, { userId, manager } = {}) {
+  ensureTables();
+  const d = db.getDb();
+  const n = Math.floor(Number(count));
+  if (!Number.isInteger(n) || n < 1) return { ok: false, available: stockCount(siteId), accounts: [] };
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const rows = d.prepare(
+      `SELECT * FROM create_stock
+       WHERE site_id = ? AND status = 'available' ORDER BY id LIMIT ?`
+    ).all(Number(siteId), n);
+    if (rows.length < n) {
+      const available = d.prepare(
+        "SELECT COUNT(*) c FROM create_stock WHERE site_id = ? AND status = 'available'"
+      ).get(Number(siteId)).c;
+      d.exec('ROLLBACK');
+      return { ok: false, available, accounts: [] };
+    }
+    const accounts = rows.map((r) => ({
+      id: r.id, name: r.name || '', username: r.username || '',
+      email: r.email || '', password: decryptPassword(r.password_enc),
+    }));
+    const upd = d.prepare(
+      `UPDATE create_stock SET status = 'given', given_to = ?, given_manager = ?,
+       given_at = datetime('now') WHERE id = ? AND status = 'available'`);
+    const insRun = d.prepare(
+      `INSERT INTO create_runs (site_id, user_telegram_id, status, username, email, manager, mode, finished_at)
+       VALUES (?, ?, 'success', ?, ?, ?, 'stock', datetime('now'))`);
+    for (const a of accounts) {
+      const r = upd.run(userId || null, manager ? String(manager).slice(0, 60) : null, a.id);
+      if (!r.changes) throw new Error('stock account pehle hi diya ja chuka hai');
+      insRun.run(Number(siteId), userId, a.username || null, a.email || null,
+        manager ? String(manager).slice(0, 60) : null);
+    }
+    d.exec('COMMIT');
+    return { ok: true, available: stockCount(siteId), accounts };
+  } catch (e) {
+    try { d.exec('ROLLBACK'); } catch (_) {}
+    throw e;
+  }
+}
+
+// Stock saaf karo — sirf available wale mitte hain, diya gaya hisaab
+// (given) rehta hai.
+function clearStock(siteId) {
+  ensureTables();
+  const r = db.getDb().prepare(
+    "DELETE FROM create_stock WHERE site_id = ? AND status = 'available'"
+  ).run(Number(siteId));
+  return r.changes;
+}
+
+// Kis ko kab kitne diye — password yahan kabhi nahi.
+function stockGivenHistory(limit = 20) {
+  ensureTables();
+  return db.getDb().prepare(
+    `SELECT st.id, st.site_id, s.name AS site_name, st.username, st.email,
+            st.given_to, st.given_manager, st.given_at,
+            u.username AS tg_username, u.first_name AS tg_name
+     FROM create_stock st
+     LEFT JOIN create_sites s ON s.id = st.site_id
+     LEFT JOIN users u ON u.telegram_id = st.given_to
+     WHERE st.status = 'given'
+     ORDER BY st.id DESC LIMIT ?`
+  ).all(Math.min(200, Math.max(1, Number(limit) || 20)));
 }
 
 function createStats() {
@@ -176,10 +367,14 @@ function createStats() {
   const readySites = listSites(false).filter((s) => s.ready).length;
   const runs = d.prepare('SELECT COUNT(*) c FROM create_runs').get().c;
   const okRuns = d.prepare("SELECT COUNT(*) c FROM create_runs WHERE status = 'success'").get().c;
+  const stockAvailable = d.prepare(
+    "SELECT COUNT(*) c FROM create_stock WHERE status = 'available'").get().c;
+  const stockGiven = d.prepare(
+    "SELECT COUNT(*) c FROM create_stock WHERE status = 'given'").get().c;
   return {
     formFillOn: formFillOn(),
     autoCreateOn: autoCreateOn(),
-    sites, readySites, runs, okRuns,
+    sites, readySites, runs, okRuns, stockAvailable, stockGiven,
   };
 }
 
@@ -188,4 +383,6 @@ module.exports = {
   formFillOn, autoCreateOn, setFormFillOn, setAutoCreateOn,
   listSites, getSite, addSite, saveFlow, setSiteActive, deleteSite,
   startRun, finishRun, listRuns, managerReport, createStats,
+  addStock, stockCount, stockCounts, listStock, takeStock, clearStock,
+  stockGivenHistory,
 };

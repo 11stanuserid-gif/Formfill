@@ -884,6 +884,47 @@
     if (document.activeElement !== $('cr-email-new-path')) $('cr-email-new-path').value = em.newPath || '/v1/email/new';
     if (document.activeElement !== $('cr-email-code-path')) $('cr-email-code-path').value = em.codePath || '/v1/email/code';
     $('cr-email-auth').value = em.auth || 'x-api-key';
+    var stock = d.stock || {};
+    var counts = stock.counts || [];
+    $('cr-stock-counts').innerHTML = counts.length ? counts.map(function (c) {
+      return '<div class="settings-row"><div><div class="key">' + (c.active ? '✅' : '❌') + ' ' + escapeHtml(c.site_name) +
+        ' — 📦 stock me ' + escapeHtml(c.available) + ' account (' + escapeHtml(c.given) + ' diye ja chuke)</div></div>' +
+        (c.available ? '<button class="btn btn-danger btn-small" data-cr-stock-clear="' + escapeHtml(c.site_id) + '">🧹 Stock Saaf Karo</button>' : '') +
+        '</div>';
+    }).join('') : '<p class="empty">Abhi koi site nahi hai.</p>';
+    $('cr-stock-counts').querySelectorAll('[data-cr-stock-clear]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!window.confirm('Is site ka poora stock saaf kar dun? Diye gaye account ka hisaab rehta hai.')) return;
+        api('/api/create/stock/clear', {
+          method: 'POST', body: JSON.stringify({ site_id: Number(btn.getAttribute('data-cr-stock-clear')) }),
+        }).then(function (d2) { paintCreate(d2); showMsg('🧹 Stock saaf ho gaya — ' + d2.removed + ' account mite.', 'ok'); })
+          .catch(function (err) { showMsg(err.message, 'error'); });
+      });
+    });
+    var siteSel = $('cr-stock-site');
+    var curSite = siteSel.value;
+    siteSel.innerHTML = sites.map(function (s) {
+      return '<option value="' + escapeHtml(s.id) + '">' + escapeHtml(s.name) + '</option>';
+    }).join('');
+    if (curSite) siteSel.value = curSite;
+    var slist = stock.list || [];
+    $('cr-stock-list').innerHTML = slist.length ? slist.map(function (r) {
+      return '<div class="settings-row"><div><div class="key">📦 ' + escapeHtml(r.site_name || '') + ' — ' +
+        (r.username ? '@' + escapeHtml(r.username) : '(username nahi)') + ' | ' + escapeHtml(r.email || '-') +
+        ' | Password: ' + escapeHtml(r.password_masked || '••••••••') + '</div>' +
+        '<div class="val">' + (r.source === 'manual' ? '✍️ haath se dala' : '🏭 bot ne banaya') + ' | ' +
+        escapeHtml(String(r.created_at || '').slice(0, 16)) + '</div></div></div>';
+    }).join('') : '<p class="empty">Stock khali hai.</p>';
+    var given = stock.given || [];
+    $('cr-stock-given').innerHTML = given.length ? given.map(function (r) {
+      return '<div class="settings-row"><div><div class="key">📦 ' + escapeHtml(r.site_name || '') + ' — ' +
+        escapeHtml(r.tg_name || 'User') + (r.tg_username ? ' @' + escapeHtml(r.tg_username) : '') +
+        ' (' + escapeHtml(r.given_to) + ')</div>' +
+        '<div class="val">' + escapeHtml(String(r.given_at || '').slice(0, 16)) +
+        (r.given_manager ? ' | 👥 ' + escapeHtml(r.given_manager) : '') +
+        (r.username ? ' | @' + escapeHtml(r.username) : '') + (r.email ? ' | ' + escapeHtml(r.email) : '') +
+        '</div></div></div>';
+    }).join('') : '<p class="empty">Abhi stock se koi account nahi diya gaya.</p>';
     var managers = d.managers || [];
     $('cr-managers').innerHTML = managers.length ? managers.map(function (r) {
       return '<div class="settings-row"><div><div class="key">👥 ' + escapeHtml(r.manager) +
@@ -898,7 +939,7 @@
         ' — ' + escapeHtml(r.tg_name || 'User') + (r.tg_username ? ' @' + escapeHtml(r.tg_username) : '') +
         ' (' + escapeHtml(r.user_telegram_id) + ')</div>' +
         '<div class="val">' + escapeHtml(String(r.created_at || '').slice(0, 16)) +
-        (r.mode === 'manual' ? ' | ✍️ Manual' : (r.mode === 'bulk' ? ' | 📦 Bulk' : '')) +
+        (r.mode === 'manual' ? ' | ✍️ Manual' : (r.mode === 'bulk' ? ' | 📦 Bulk' : (r.mode === 'stock' ? ' | 📦 Ready Stock' : (r.mode === 'stockfill' ? ' | 🏭 Stock Bharna' : '')))) +
         (r.manager ? ' | 👥 ' + escapeHtml(r.manager) : '') +
         (r.username ? ' | @' + escapeHtml(r.username) : '') + (r.email ? ' | ' + escapeHtml(r.email) : '') +
         '</div></div></div>';
@@ -950,6 +991,19 @@
           ? '✅ Email API chal rahi hai — email mila: ' + d.email + ' (' + d.ms + 'ms). Code padhna asli run me check hoga.'
           : '❌ Test fail: ' + (d.error || 'unknown');
       }).catch(function (err) { $('cr-email-test-result').textContent = '❌ Test fail: ' + err.message; });
+  });
+  $('cr-stock-add-btn').addEventListener('click', function () {
+    var siteId = Number($('cr-stock-site').value);
+    var accounts = $('cr-stock-accounts').value.trim();
+    if (!siteId) { showMsg('Pehle site chuno.', 'error'); return; }
+    if (!accounts) { showMsg('Account dalo — har line me: username | email | password', 'error'); return; }
+    api('/api/create/stock/add', {
+      method: 'POST', body: JSON.stringify({ site_id: siteId, accounts: accounts }),
+    }).then(function (d) {
+      $('cr-stock-accounts').value = '';
+      paintCreate(d);
+      showMsg('✅ ' + d.added + ' account stock me dal diye' + (d.skipped ? ' (' + d.skipped + ' line chhod di)' : '') + '.', 'ok');
+    }).catch(function (err) { showMsg(err.message, 'error'); });
   });
 
   // ---------- settings: token / admin id / password ----------
