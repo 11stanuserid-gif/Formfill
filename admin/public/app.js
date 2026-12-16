@@ -884,6 +884,13 @@
     if (document.activeElement !== $('cr-email-new-path')) $('cr-email-new-path').value = em.newPath || '/v1/email/new';
     if (document.activeElement !== $('cr-email-code-path')) $('cr-email-code-path').value = em.codePath || '/v1/email/code';
     $('cr-email-auth').value = em.auth || 'x-api-key';
+    var managers = d.managers || [];
+    $('cr-managers').innerHTML = managers.length ? managers.map(function (r) {
+      return '<div class="settings-row"><div><div class="key">👥 ' + escapeHtml(r.manager) +
+        ' — ✅ ' + escapeHtml(r.ok) + ' account mile (kul ' + escapeHtml(r.total) + ' try, ❌ ' + escapeHtml(r.failed) + ' fail)</div>' +
+        '<div class="val">🌐 ' + escapeHtml(r.sites || '-') + ' | aakhri: ' + escapeHtml(String(r.last_at || '').slice(0, 16)) +
+        '</div></div></div>';
+    }).join('') : '<p class="empty">Abhi koi bulk/manager hisaab nahi hai.</p>';
     var runs = d.runs || [];
     $('cr-runs').innerHTML = runs.length ? runs.map(function (r) {
       var icon = r.status === 'success' ? '✅' : (r.status === 'running' ? '⏳' : '❌');
@@ -891,6 +898,7 @@
         ' — ' + escapeHtml(r.tg_name || 'User') + (r.tg_username ? ' @' + escapeHtml(r.tg_username) : '') +
         ' (' + escapeHtml(r.user_telegram_id) + ')</div>' +
         '<div class="val">' + escapeHtml(String(r.created_at || '').slice(0, 16)) +
+        (r.manager ? ' | 👥 ' + escapeHtml(r.manager) : '') +
         (r.username ? ' | @' + escapeHtml(r.username) : '') + (r.email ? ' | ' + escapeHtml(r.email) : '') +
         '</div></div></div>';
     }).join('') : '<p class="empty">Abhi koi account run nahi hua.</p>';

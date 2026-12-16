@@ -34,6 +34,11 @@ const buttonWaiters = new Map();
 let buttonSessionSeq = 0;
 // adminId -> { step, ... } — admin panel text input (site naam/link, email API)
 const adminInput = new Map();
+// userId -> { step, siteId, count, manager } — bulk account ka setup sawal
+const bulkInput = new Map();
+// userId -> { stop } — chal raha bulk job (rokne ke liye)
+const bulkJobs = new Map();
+const MAX_BULK = 50;
 
 function cbtn(text, data) {
   const t = String(text);
@@ -101,10 +106,11 @@ function setupCreate(bot, deps) {
     w.resolve(idx >= 0 ? w.buttons[idx] || null : null);
   });
 
-  function makeProgress(ctx) {
+  function makeProgress(ctx, keyboard) {
     let msgId = null;
     let last = '';
     let chain = Promise.resolve();
+    const extra = keyboard ? { reply_markup: keyboard.reply_markup } : undefined;
     return (text) => {
       const t = String(text || '').trim();
       if (!t || t === last) return Promise.resolve();
@@ -112,14 +118,14 @@ function setupCreate(bot, deps) {
       chain = chain.then(async () => {
         try {
           if (!msgId) {
-            const m = await ctx.reply(t);
+            const m = await ctx.reply(t, extra);
             msgId = m.message_id;
           } else {
-            await ctx.telegram.editMessageText(ctx.chat.id, msgId, undefined, t);
+            await ctx.telegram.editMessageText(ctx.chat.id, msgId, undefined, t, extra);
           }
         } catch (_) {
           try {
-            const m = await ctx.reply(t);
+            const m = await ctx.reply(t, extra);
             msgId = m.message_id;
           } catch (_) {}
         }
@@ -218,22 +224,23 @@ function setupCreate(bot, deps) {
   }
 
   // --- User: Auto Create button ---------------------------------------
-  async function handleAutoCreate(ctx) {
+  // Ek account ya BULK (kai account, manager tag ke saath — 2026-12-17).
+  async function canCreate(ctx, needPoints = 1) {
     const from = ctx.from || {};
     db.upsertUser({ telegram_id: from.id, username: from.username, first_name: from.first_name });
     if (!isAdminUser(from.id) && db.isBlocked(from.id)) {
       await ctx.reply('You are blocked from using this bot. Please contact the admin.', mainMenuKeyboard());
-      return;
+      return false;
     }
     if (!createSites.autoCreateOn() && !isAdminUser(from.id)) {
       await ctx.reply('🆕 Auto Create Account abhi band hai. Admin chalu karega tab button dikhega.', mainMenuKeyboard());
-      return;
+      return false;
     }
     if (!isAdminUser(from.id)) {
       const u = db.getUser(from.id);
       if (!u || !u.gate_passed) {
         await ctx.reply('Pehle /start karke channels join karo, phir Auto Create chalega.', mainMenuKeyboard());
-        return;
+        return false;
       }
       const lic = license.runBlocked(from.id);
       if (lic.blocked) {
@@ -242,24 +249,43 @@ function setupCreate(bot, deps) {
             ? '🔑 Tumhara license expire ho gaya hai. Admin se nayi key lekar /redeem karo.'
             : '🔑 Is bot ke liye license chahiye. Admin se key lekar /redeem karo.',
           mainMenuKeyboard());
-        return;
+        return false;
       }
-      if (db.getPoints(from.id) < 1) {
-        await ctx.reply('You have 0 points. 1 point = 1 account. Referral se points kamao ya admin se license key lo (/redeem).', mainMenuKeyboard());
-        return;
+      if (db.getPoints(from.id) < needPoints) {
+        await ctx.reply(
+          `You have ${db.getPoints(from.id)} points. 1 point = 1 account, isliye abhi ${db.getPoints(from.id)} account ban sakte hain. ` +
+          'Referral se points kamao ya admin se license key lo (/redeem).', mainMenuKeyboard());
+        return false;
       }
     }
+    return true;
+  }
+
+  async function showModeChoice(ctx, site) {
+    await ctx.reply(
+      `🆕 "${site.name}" par account banana hai.\n\n` +
+      `👤 Ek Account — ek account banega, 1 point katega.\n` +
+      `📦 Bulk Account — ek saath kai account (5/10/20/50), manager ke naam ke saath, aakhir me poori list + file milegi. Har safal account par 1 point katega, fail par nahi.`,
+      Markup.inlineKeyboard([
+        [cbtn('👤 Ek Account Banao', `cr:single:${site.id}`)],
+        [cbtn('📦 Bulk Account Banao', `cr:bulk:${site.id}`)],
+        [cbtn('❌ Cancel', 'cr:cancel')],
+      ]));
+  }
+
+  async function handleAutoCreate(ctx) {
+    if (!(await canCreate(ctx, 1))) return;
     const sites = createSites.listSites(true).filter((s) => s.ready);
     if (!sites.length) {
       await ctx.reply(
-        isAdminUser(from.id)
+        isAdminUser(ctx.from.id)
           ? '🆕 Abhi koi site setup nahi hai. /admin → 🆕 Auto Create → ➕ Nayi Site Setup se pehli site ka setup karo.'
           : '🆕 Abhi koi site taiyaar nahi hai. Admin setup karega tab account banega.',
         mainMenuKeyboard());
       return;
     }
     if (sites.length === 1) {
-      await runAndReport(ctx, sites[0], 'replay');
+      await showModeChoice(ctx, sites[0]);
       return;
     }
     const rows = sites.map((s) => [cbtn(`🌐 ${s.name}`, `cr:site:${s.id}`)]);
@@ -267,6 +293,14 @@ function setupCreate(bot, deps) {
   }
   bot.hears('🆕 Auto Create Account', handleAutoCreate);
   bot.command('create', handleAutoCreate);
+  bot.command('bulk', handleAutoCreate);
+
+  bot.action('cr:cancel', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    bulkInput.delete(ctx.from.id);
+    await ctx.reply('❌ Cancel kar diya.', mainMenuKeyboard());
+  });
+
   bot.action(/^cr:site:(\d+)$/, async (ctx) => {
     await ctx.answerCbQuery().catch(() => {});
     const site = createSites.getSite(Number(ctx.match[1]));
@@ -274,24 +308,265 @@ function setupCreate(bot, deps) {
       await ctx.reply('Ye site abhi taiyaar nahi hai.', mainMenuKeyboard());
       return;
     }
-    // Button dabane par bhi wahi check (toggle/license/points badal sakte hain)
-    if (!createSites.autoCreateOn() && !isAdminUser(ctx.from.id)) {
-      await ctx.reply('🆕 Auto Create Account abhi band hai.', mainMenuKeyboard());
+    if (!(await canCreate(ctx, 1))) return;
+    await showModeChoice(ctx, site);
+  });
+
+  bot.action(/^cr:single:(\d+)$/, async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const site = createSites.getSite(Number(ctx.match[1]));
+    if (!site || !site.active || !site.ready) {
+      await ctx.reply('Ye site abhi taiyaar nahi hai.', mainMenuKeyboard());
       return;
     }
-    if (!isAdminUser(ctx.from.id)) {
-      const lic = license.runBlocked(ctx.from.id);
-      if (lic.blocked) {
-        await ctx.reply('🔑 License chahiye — admin se key lekar /redeem karo.', mainMenuKeyboard());
-        return;
-      }
-      if (db.getPoints(ctx.from.id) < 1) {
-        await ctx.reply('You have 0 points. 1 point = 1 account.', mainMenuKeyboard());
-        return;
-      }
-    }
+    if (!(await canCreate(ctx, 1))) return;
     await runAndReport(ctx, site, 'replay');
   });
+
+  // --- Bulk ------------------------------------------------------------
+  bot.action(/^cr:bulk:(\d+)$/, async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const site = createSites.getSite(Number(ctx.match[1]));
+    if (!site || !site.active || !site.ready) {
+      await ctx.reply('Ye site abhi taiyaar nahi hai.', mainMenuKeyboard());
+      return;
+    }
+    if (!(await canCreate(ctx, 1))) return;
+    if (bulkJobs.has(ctx.from.id) || activeCreateUsers.has(ctx.from.id)) {
+      await ctx.reply('Ek bulk/run pehle se chal raha hai — uska result aane do.', mainMenuKeyboard());
+      return;
+    }
+    bulkInput.set(ctx.from.id, { step: 'count', siteId: site.id });
+    const pts = isAdminUser(ctx.from.id) ? 'Unlimited' : String(db.getPoints(ctx.from.id));
+    await ctx.reply(
+      `📦 Bulk Account — "${site.name}"\n\nKitne account banane hain? Number chuno ya khud likh kar bhejo (1-${MAX_BULK}).\n` +
+      `🪙 Tumhare points: ${pts} (har safal account = 1 point, fail par nahi katega)`,
+      Markup.inlineKeyboard([
+        [cbtn('5', 'cr:bulkcount:5'), cbtn('10', 'cr:bulkcount:10')],
+        [cbtn('20', 'cr:bulkcount:20'), cbtn('50', 'cr:bulkcount:50')],
+        [cbtn('❌ Cancel', 'cr:cancel')],
+      ]));
+  });
+
+  bot.action(/^cr:bulkcount:(\d+)$/, async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const st = bulkInput.get(ctx.from.id);
+    if (!st) { await ctx.reply('Bulk setup dobara shuru karo — 🆕 Auto Create Account dabao.', mainMenuKeyboard()); return; }
+    await askManager(ctx, st, Number(ctx.match[1]));
+  });
+
+  async function askManager(ctx, st, count) {
+    if (!Number.isInteger(count) || count < 1 || count > MAX_BULK) {
+      await ctx.reply(`Number 1 se ${MAX_BULK} ke beech bhejo:`);
+      return;
+    }
+    st.count = count;
+    st.step = 'manager';
+    bulkInput.set(ctx.from.id, st);
+    await ctx.reply(
+      `📦 ${count} account banenge.\n\n👥 Manager ka naam/tag bhejo — kis manager ke liye ye account ban rahe hain?\n` +
+      `(Hisaab me yahi naam dikhega. Manager nahi hai to "skip" bhejo.)`);
+  }
+
+  async function confirmBulk(ctx, st) {
+    const site = createSites.getSite(st.siteId);
+    if (!site || !site.ready) {
+      bulkInput.delete(ctx.from.id);
+      await ctx.reply('Ye site ab taiyaar nahi hai.', mainMenuKeyboard());
+      return;
+    }
+    const managerLabel = st.manager || '(bina manager)';
+    if (!isAdminUser(ctx.from.id) && db.getPoints(ctx.from.id) < st.count) {
+      const can = db.getPoints(ctx.from.id);
+      await ctx.reply(
+        `🪙 Tumhare paas ${can} points hain, isliye abhi ${can} account ban sakte hain (${st.count} mange the).\n\n` +
+        `${can} account banaun manager "${managerLabel}" ke liye?`,
+        Markup.inlineKeyboard([
+          ...(can >= 1 ? [[cbtn(`✅ Haan, ${can} account banao`, 'cr:bulkfit')]] : []),
+          [cbtn('❌ Cancel', 'cr:cancel')],
+        ]));
+      return;
+    }
+    await ctx.reply(
+      `📦 Bulk taiyaar hai:\n🌐 Site: ${site.name}\n🔢 Account: ${st.count}\n👥 Manager: ${managerLabel}\n` +
+      `🪙 Points: har safal account par 1 katega, fail par nahi.\n\nShuru karun?`,
+      Markup.inlineKeyboard([
+        [cbtn('✅ Haan, Bulk Chalao', 'cr:bulkgo')],
+        [cbtn('❌ Cancel', 'cr:cancel')],
+      ]));
+  }
+
+  bot.action('cr:bulkfit', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const st = bulkInput.get(ctx.from.id);
+    if (!st || !st.count) { await ctx.reply('Bulk setup dobara shuru karo.', mainMenuKeyboard()); return; }
+    st.count = Math.max(0, db.getPoints(ctx.from.id));
+    if (!st.count) { bulkInput.delete(ctx.from.id); await ctx.reply('Points nahi hain.', mainMenuKeyboard()); return; }
+    runBulk(ctx, st).catch((e) => console.log('[create] bulk fail:', (e && e.message) || e));
+  });
+
+  bot.action('cr:bulkgo', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const st = bulkInput.get(ctx.from.id);
+    if (!st || !st.count) { await ctx.reply('Bulk setup dobara shuru karo — 🆕 Auto Create Account dabao.', mainMenuKeyboard()); return; }
+    // Handler se alag chalao — bulk lamba chal sakta hai, Telegram
+    // handler timeout (90s) use beech me nahi rokna chahiye.
+    runBulk(ctx, st).catch((e) => console.log('[create] bulk fail:', (e && e.message) || e));
+  });
+
+  bot.action('cr:bulkstop', async (ctx) => {
+    await ctx.answerCbQuery('Rok raha hoon...').catch(() => {});
+    const job = bulkJobs.get(ctx.from.id);
+    if (job) {
+      job.stop = true;
+      await ctx.reply('🛑 Bulk rokne ko keh diya — jo account ban raha hai wo pura hoga, uske baad ruk jayega aur bani hui list mil jayegi.');
+    } else {
+      await ctx.reply('Koi bulk nahi chal raha.');
+    }
+  });
+
+  function csvCell(v) {
+    const s = String(v == null ? '' : v);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  async function runBulk(ctx, st) {
+    const userId = ctx.from.id;
+    bulkInput.delete(userId);
+    const site = createSites.getSite(st.siteId);
+    if (!site || !site.active || !site.ready) {
+      await ctx.reply('Ye site ab taiyaar nahi hai.', mainMenuKeyboard());
+      return;
+    }
+    if (!(await canCreate(ctx, 1))) return;
+    if (bulkJobs.has(userId) || activeCreateUsers.has(userId)) {
+      await ctx.reply('Ek bulk/run pehle se chal raha hai — uska result aane do.', mainMenuKeyboard());
+      return;
+    }
+    if (runningCreates >= MAX_CREATE_RUNS) {
+      await ctx.reply('Abhi saare slot busy hain. Thodi der baad try karo — point nahi kata.', mainMenuKeyboard());
+      return;
+    }
+    const total = st.count;
+    const manager = st.manager || null;
+    const managerLabel = manager || '(bina manager)';
+    const bulkId = `bulk-${Date.now().toString(36)}-${userId}`;
+    const job = { stop: false };
+    bulkJobs.set(userId, job);
+    activeCreateUsers.add(userId);
+    runningCreates++;
+    const done = [];
+    const failed = [];
+    const stopKb = Markup.inlineKeyboard([[cbtn('🛑 Bulk Roko', 'cr:bulkstop')]]);
+    const progress = makeProgress(ctx, stopKb);
+    const showProgress = (i, note) => progress(
+      `📦 Bulk chal raha hai — "${site.name}"\n👥 Manager: ${managerLabel}\n` +
+      `⏳ ${i}/${total} ho gaya — ✅ ${done.length} bane, ❌ ${failed.length} fail${note ? `\n${note}` : ''}`);
+    try {
+      await showProgress(0, 'Pehla account bana raha hoon...');
+      for (let i = 1; i <= total; i++) {
+        if (job.stop) break;
+        if (!isAdminUser(userId) && db.getPoints(userId) < 1) {
+          failed.push({ n: i, error: 'points khatm' });
+          await showProgress(i - 1, '🪙 Points khatm ho gaye, bulk ruk gaya.');
+          break;
+        }
+        const runId = createSites.startRun(site.id, userId, { manager, bulkId });
+        let result = null;
+        try {
+          const baseAsk = makeAsk(ctx);
+          result = await runCreate({
+            site, mode: 'replay',
+            // Bulk me page atke to user se na poochho — wo account fail
+            // man kar aage badho. Grid/mobile/file jaisi har-baar-nayi
+            // cheez phir bhi user se mangegi.
+            ask: async (prompt, field, opts) => {
+              if (field && field.kind === 'general') return null;
+              if (field && field.kind === 'accounts') return 'naya';
+              return baseAsk(prompt, field, opts);
+            },
+            askButton: makeAskButton(ctx),
+            progress: async (t) => { await showProgress(i - 1, `Account ${i}/${total}: ${t}`); },
+          });
+        } catch (e) {
+          result = { ok: false, summary: `❌ ${(e && e.message) || e}`, account: {} };
+        }
+        const acc = (result && result.account) || {};
+        if (result && result.ok) {
+          if (!isAdminUser(userId)) db.addPoints(userId, -1);
+          createSites.finishRun(runId, { status: 'success', username: acc.username, email: acc.email });
+          done.push({ n: i, name: acc.name || '', username: acc.username || '', email: acc.email || '', password: acc.password || '' });
+        } else {
+          createSites.finishRun(runId, {
+            status: 'failed', username: acc.username, email: acc.email,
+            error: (result && result.summary) || 'fail',
+          });
+          failed.push({ n: i, error: String((result && result.summary) || 'fail').slice(0, 120) });
+        }
+        await showProgress(i);
+      }
+    } finally {
+      bulkJobs.delete(userId);
+      activeCreateUsers.delete(userId);
+      runningCreates = Math.max(0, runningCreates - 1);
+    }
+
+    const tried = done.length + failed.length;
+    const balance = isAdminUser(userId) ? 'Unlimited' : String(db.getPoints(userId));
+    const head =
+      `${job.stop ? '🛑 Bulk roka gaya' : '📦 Bulk pura ho gaya'} — "${site.name}"\n` +
+      `👥 Manager: ${managerLabel}\n` +
+      `✅ Safal: ${done.length}/${total} account bane\n` +
+      `❌ Fail: ${failed.length}${tried < total ? `\n⏭️ Bache: ${total - tried} (nahi chalaye)` : ''}\n` +
+      `🪙 Points left: ${balance} (sirf safal account par kate)`;
+    if (!done.length) {
+      await ctx.reply(`${head}\n\nEk bhi account nahi bana, isliye point nahi kata.` +
+        (failed.length ? `\n\nFail wajah:\n${failed.map((f) => `${f.n}. ${f.error}`).join('\n')}` : ''),
+        mainMenuKeyboard());
+      return;
+    }
+    const lines = done.map((a, idx) =>
+      `${idx + 1}. ${a.username ? '@' + a.username : '(username nahi)'} | ${a.email || '-'} | Password: ${a.password || '-'}`);
+    // List message (lambi ho to tukdo me)
+    let chunk = `${head}\n\n📋 Account list (manager ko bhej do):\n🌐 Site: ${site.name} | 👥 Manager: ${managerLabel}\n`;
+    for (const line of lines) {
+      if ((chunk + line).length > 3500) {
+        await ctx.reply(chunk);
+        chunk = '';
+      }
+      chunk += line + '\n';
+    }
+    if (failed.length) chunk += `\n❌ Fail hue:\n${failed.map((f) => `${f.n}. ${f.error}`).join('\n')}\n`;
+    chunk += `\nPassword sambhal kar rakho — ye list dobara nahi milegi, DB me password save nahi hota.`;
+    await ctx.reply(chunk, mainMenuKeyboard());
+    // File (txt + csv) manager ko bhejne ke liye
+    const stamp = new Date().toISOString().slice(0, 10);
+    const safeMgr = managerLabel.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'manager';
+    const txt = [
+      `Site: ${site.name} (${site.url})`,
+      `Manager: ${managerLabel}`,
+      `Date: ${new Date().toISOString()}`,
+      `Safal: ${done.length}/${total}, Fail: ${failed.length}`,
+      '',
+      ...done.map((a, idx) => `${idx + 1}. Username: ${a.username || '-'} | Email: ${a.email || '-'} | Password: ${a.password || '-'}${a.name ? ` | Naam: ${a.name}` : ''}`),
+      ...(failed.length ? ['', 'Fail:', ...failed.map((f) => `${f.n}. ${f.error}`)] : []),
+    ].join('\n');
+    const csv = ['site,manager,username,email,password,name',
+      ...done.map((a) => [site.name, managerLabel, a.username, a.email, a.password, a.name].map(csvCell).join(','))].join('\n');
+    await ctx.replyWithDocument(
+      { source: Buffer.from(txt, 'utf8'), filename: `accounts-${safeMgr}-${stamp}.txt` },
+      { caption: `📄 ${done.length} account ki list — manager "${managerLabel}" ko bhej do.` }).catch(() => {});
+    await ctx.replyWithDocument(
+      { source: Buffer.from(csv, 'utf8'), filename: `accounts-${safeMgr}-${stamp}.csv` },
+      { caption: '📊 Wahi list CSV me (Excel/Sheet ke liye).' }).catch(() => {});
+    if (!isAdminUser(userId)) {
+      const u = db.getUser(userId);
+      ctx.telegram.sendMessage(
+        config.adminId(),
+        `📦 Bulk Auto Create: ${u && u.first_name ? u.first_name : 'User'}${u && u.username ? ' @' + u.username : ''} (${userId}) ne "${site.name}" par manager "${managerLabel}" ke liye ${done.length}/${total} account banaye (fail ${failed.length}).`
+      ).catch(() => {});
+    }
+  }
 
   // --- Admin panel section --------------------------------------------
   async function show(ctx, text, keyboard) {
@@ -323,6 +598,7 @@ function setupCreate(bot, deps) {
       [cbtn('➕ Nayi Site Setup', 'cradm:addsite')],
       [cbtn('📧 Email API', 'cradm:email')],
       [cbtn('🧾 Hisaab (kisne kab banaya)', 'cradm:runs')],
+      [cbtn('👥 Manager Report', 'cradm:managers')],
       [cbtn('⬅️ Back', 'adm:menu')],
     ]);
   }
@@ -397,8 +673,21 @@ function setupCreate(bot, deps) {
     const lines = runs.map((r) =>
       `${r.status === 'success' ? '✅' : r.status === 'running' ? '⏳' : '❌'} #${r.id} ${r.site_name || '(site delete)'} — ` +
       `${r.tg_name || 'User'}${r.tg_username ? ' @' + r.tg_username : ''} (${r.user_telegram_id})\n` +
-      `   ${String(r.created_at).slice(0, 16)}${r.username ? ` | @${r.username}` : ''}${r.email ? ` | ${r.email}` : ''}`);
+      `   ${String(r.created_at).slice(0, 16)}${r.manager ? ` | 👥 ${r.manager}` : ''}${r.username ? ` | @${r.username}` : ''}${r.email ? ` | ${r.email}` : ''}`);
     await show(ctx, `🧾 Hisaab — kisne kab account banaya (latest ${runs.length})\n\n${lines.join('\n\n')}`,
+      Markup.inlineKeyboard([[cbtn('⬅️ Back', 'cradm:menu')]]));
+  }
+
+  async function showManagers(ctx) {
+    const rows = createSites.managerReport(30);
+    if (!rows.length) {
+      return show(ctx, '👥 Manager Report\n\nAbhi koi account run nahi hua. Bulk chalega to manager-wise hisaab yahan dikhega.',
+        Markup.inlineKeyboard([[cbtn('⬅️ Back', 'cradm:menu')]]));
+    }
+    const lines = rows.map((r) =>
+      `👥 ${r.manager} — ✅ ${r.ok} account mile (kul ${r.total} try, ❌ ${r.failed} fail)\n` +
+      `   🌐 ${r.sites || '-'} | aakhri: ${String(r.last_at || '').slice(0, 16)}`);
+    await show(ctx, `👥 Manager Report — kis manager ko kitne account mile\n\n${lines.join('\n\n')}`,
       Markup.inlineKeyboard([[cbtn('⬅️ Back', 'cradm:menu')]]));
   }
 
@@ -492,6 +781,7 @@ function setupCreate(bot, deps) {
         ]));
       }
       if (action === 'runs') return showRuns(ctx);
+      if (action === 'managers') return showManagers(ctx);
     } catch (e) {
       await ctx.reply(`Admin error: ${(e && e.message) || e}`).catch(() => {});
     }
@@ -540,6 +830,28 @@ function setupCreate(bot, deps) {
       } catch (e) {
         adminInput.delete(ctx.from.id);
         await ctx.reply(`Admin error: ${(e && e.message) || e}`).catch(() => {});
+        return;
+      }
+    }
+    // Bulk setup ke jawab (count / manager naam)
+    const bst = bulkInput.get(ctx.from.id);
+    if (bst && !waiters.has(ctx.from.id)) {
+      if (/^(🚀|💰|🎁|🤝|🏆|⚙️|🆕)/.test(text) || text === '/cancel') {
+        bulkInput.delete(ctx.from.id);
+        if (text === '/cancel') { await ctx.reply('❌ Bulk cancel kar diya.', mainMenuKeyboard()); return; }
+        return next();
+      }
+      if (bst.step === 'count') {
+        const n = Number(text.replace(/[^\d]/g, ''));
+        if (!n) { await ctx.reply(`Number bhejo, 1 se ${MAX_BULK} ke beech (jaise 10):`); return; }
+        await askManager(ctx, bst, n);
+        return;
+      }
+      if (bst.step === 'manager') {
+        bst.manager = /^skip$/i.test(text) ? null : text.slice(0, 40);
+        bst.step = 'confirm';
+        bulkInput.set(ctx.from.id, bst);
+        await confirmBulk(ctx, bst);
         return;
       }
     }

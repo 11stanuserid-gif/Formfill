@@ -872,6 +872,7 @@ function createAdminApp() {
       })),
       email: emailApi.emailApiStatus(),
       runs: createSites.listRuns(30),
+      managers: createSites.managerReport(50),
     };
   }
   api.get('/create', (req, res) => res.json(createPayload()));

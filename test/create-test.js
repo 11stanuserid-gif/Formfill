@@ -33,7 +33,7 @@ const tgMock = http.createServer((req, res) => {
     if (method === 'getMe') result = { id: 999, is_bot: true, first_name: 'TestBot', username: 'TestFormFillBot' };
     else if (method === 'getUpdates') result = [];
     else if (method === 'getChatMember') result = { status: 'member', user: { id: body.user_id } };
-    else if (method === 'sendMessage' || method === 'editMessageText' || method === 'sendPhoto') {
+    else if (method === 'sendMessage' || method === 'editMessageText' || method === 'sendPhoto' || method === 'sendDocument') {
       result = { message_id: sent.length, chat: { id: body.chat_id }, text: body.text || body.caption || '' };
     }
     res.setHeader('content-type', 'application/json');
@@ -347,6 +347,8 @@ async function main() {
     createSites.setSiteActive(siteRow.id, false); // sirf Simple active, seedha run
     const ptsBefore = db.getPoints(222);
     await bot.handleUpdate(msg(222, '🆕 Auto Create Account'));
+    check('mode choice aaya (Ek / Bulk)', /Ek Account/.test(lastText()) && /Bulk Account/.test(lastText()), lastText().slice(0, 150));
+    await bot.handleUpdate(cb(222, `cr:single:${simple.id}`));
     check('bot se account bana, result mila', /Account ban gaya/.test(lastText()) || sent.some((s) => /Account ban gaya/.test(String(s.body.text || ''))),
       lastText().slice(0, 200));
     check('create success par 1 point kata', db.getPoints(222) === ptsBefore - 1, `${ptsBefore} -> ${db.getPoints(222)}`);

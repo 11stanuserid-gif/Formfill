@@ -36,6 +36,10 @@ function ensureTables() {
       finished_at TEXT
     );
   `);
+  // Bulk + manager tag (2026-12-17): purani DB me column jodo.
+  const cols = db.getDb().prepare('PRAGMA table_info(create_runs)').all().map((c) => c.name);
+  if (!cols.includes('manager')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN manager TEXT');
+  if (!cols.includes('bulk_id')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN bulk_id TEXT');
 }
 
 // --- Mode toggles -------------------------------------------------------
@@ -114,11 +118,13 @@ function deleteSite(id) {
 // --- Runs (admin hisaab: kisne kab kaunsi site par account banaya) ------
 // Password DB me kabhi save nahi hota — result message me ek baar user ko
 // milta hai, bas.
-function startRun(siteId, userId) {
+function startRun(siteId, userId, opts = {}) {
   ensureTables();
   const r = db.getDb().prepare(
-    'INSERT INTO create_runs (site_id, user_telegram_id) VALUES (?, ?)'
-  ).run(siteId || null, userId);
+    'INSERT INTO create_runs (site_id, user_telegram_id, manager, bulk_id) VALUES (?, ?, ?, ?)'
+  ).run(siteId || null, userId,
+    opts.manager ? String(opts.manager).slice(0, 60) : null,
+    opts.bulkId ? String(opts.bulkId).slice(0, 40) : null);
   return r.lastInsertRowid;
 }
 
@@ -141,6 +147,25 @@ function listRuns(limit = 20) {
   ).all(Math.min(200, Math.max(1, Number(limit) || 20)));
 }
 
+// Manager-wise report: kis manager ko kul kitne safal account mile,
+// kaunsi site par, aakhri kab. Password yahan bhi nahi hota.
+function managerReport(limit = 50) {
+  ensureTables();
+  return db.getDb().prepare(
+    `SELECT COALESCE(NULLIF(TRIM(manager), ''), '(bina manager)') AS manager,
+            COUNT(*) AS total,
+            SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS ok,
+            SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+            GROUP_CONCAT(DISTINCT s.name) AS sites,
+            MAX(r.created_at) AS last_at
+     FROM create_runs r
+     LEFT JOIN create_sites s ON s.id = r.site_id
+     GROUP BY COALESCE(NULLIF(TRIM(manager), ''), '(bina manager)')
+     ORDER BY ok DESC, total DESC
+     LIMIT ?`
+  ).all(Math.min(200, Math.max(1, Number(limit) || 50)));
+}
+
 function createStats() {
   ensureTables();
   const d = db.getDb();
@@ -159,5 +184,5 @@ module.exports = {
   ensureTables,
   formFillOn, autoCreateOn, setFormFillOn, setAutoCreateOn,
   listSites, getSite, addSite, saveFlow, setSiteActive, deleteSite,
-  startRun, finishRun, listRuns, createStats,
+  startRun, finishRun, listRuns, managerReport, createStats,
 };

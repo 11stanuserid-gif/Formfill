@@ -153,6 +153,18 @@ Form Fill **ON**, Auto Create **OFF**.
   none) admin panel me badla ja sakta hai; 🧪 Test button se check karo.
 - **Challenge** — Verify tick, math auto, image-grid screenshot user se,
   captcha sirf Arkose API se (bot khud checkbox nahi dabata).
+- **📦 Bulk Account + Manager list** — Auto Create dabane par 👤 Ek Account
+  ya 📦 Bulk Account chuno. Bulk me site, kitne account (5/10/20/50 ya
+  khud number, zyada se zyada 50) aur **manager ka naam/tag** do. Bot
+  ek-ek karke banata hai, progress dikhata hai (`3/10 ho gaya`), ek fail
+  ho to rukta nahi. Aakhir me safal/failed ginti, poori list message me
+  aur **txt + csv file** me milti hai (site, username, email, password —
+  manager ko bhej do; password DB me save nahi hota). Points sirf safal
+  account par kat-te hain, points kam hon to bot pehle bata deta hai
+  kitne ban sakte hain. Chal raha bulk 🛑 button se roka ja sakta hai.
+  Admin ko **👥 Manager Report** (`/admin` → 🆕 Auto Create, website tab
+  par bhi) me dikhta hai kis manager ko kul kitne account mile, kaunsi
+  site par, aakhri kab.
 
 ## Keys (.env)
 
