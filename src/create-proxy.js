@@ -16,6 +16,7 @@
 // to sirf wahi abort, poora run nahi rukta.
 // Jani hui seema: jawab body string me aata hai, binary (photo) bigad
 // sakta hai; Set-Cookie header aaye to context me seedha set hota hai.
+const zlib = require('zlib');
 const config = require('./config');
 const fingerprint = require('./fingerprint');
 
@@ -191,7 +192,11 @@ function cacheableRequest(req, headers) {
   if (!['script', 'stylesheet'].includes(req.resourceType())) return false;
   const h = {};
   for (const [k, v] of Object.entries(headers || {})) h[k.toLowerCase()] = v;
-  return !h.cookie && !h.authorization;
+  if (h.authorization) return false;
+  // Hashed static asset (_next/static, chunk-abc123.js) cookie ke
+  // saath bhi cache: jawab set-cookie/private ho to cacheTtl rokega.
+  if (/_next\/static\/|[-.][a-f0-9]{8,}\.(js|css)/i.test(req.url())) return true;
+  return !h.cookie;
 }
 function cacheTtlMs(outer) {
   if (!outer || Number(outer.status) !== 200) return 0;
@@ -202,7 +207,7 @@ function cacheTtlMs(outer) {
   if (/no-store|no-cache|private/.test(cc)) return 0;
   const m = /max-age=(\d+)/.exec(cc);
   const maxAge = m ? Number(m[1]) : 0;
-  if (!/immutable/.test(cc) && maxAge < 300) return 0;
+  if (!/immutable/.test(cc) && maxAge < 60) return 0;
   return Math.min(Math.max(maxAge, 300), 3600) * 1000;
 }
 function cacheGet(url) {
@@ -244,6 +249,10 @@ function isJunkRequest(url, type) {
     return !/captcha|challenge|grid|verify/i.test(url);
   }
   if (['script', 'xhr', 'fetch', 'ping', 'other'].includes(type) && JUNK_HOST_RE.test(url)) return true;
+  // Preload/prefetch (type other) wahi script/css pehle mangta hai,
+  // phir asal script request dobara — proxy par har ek 2-8s, form
+  // 100s late. Preload band, asal request ek hi baar jayegi.
+  if (type === 'other' && /\.(js|mjs|css|woff2?|ttf|png|jpe?g|webp|svg|ico)(\?|$)/i.test(url)) return true;
   return false;
 }
 
@@ -271,13 +280,33 @@ function createProxySession(profile, kind) {
   const sessionId = newSessionId();
   let failed = false;
   let firstRequest = true;
+  // Masked ginti (debug): request/script safal-fail, document size.
+  // URL/host/text/IP kabhi nahi, sirf number.
+  // Ek saath zyada request proxy/tunnel ko jam kar deti hain
+  // (muse.ai: 52 script ek saath, 66s me ek bhi pura nahi;
+  // 6 ek saath probe me 8.3s me pure). Hadd 6, baaki kataar me.
+  let inFlight = 0;
+  const waiters = [];
+  const acquire = () => new Promise((resolve) => {
+    if (inFlight < 6) { inFlight++; resolve(); }
+    else waiters.push(resolve);
+  });
+  const release = () => {
+    const next = waiters.shift();
+    if (next) next();
+    else inFlight--;
+  };
+  const stats = { req: 0, scriptOk: 0, scriptFail: 0, scriptTrunc: 0,
+    docBytes: 0, docScripts: 0, docIntegrity: 0, junk: 0, truncRetry: 0, types: {} };
 
   async function handle(route, context) {
     const req = route.request();
     const url = req.url();
     if (!/^https?:\/\//i.test(url)) return false; // data:/blob:/about:
     const rtype = req.resourceType();
+    stats.req++; stats.types[rtype] = (stats.types[rtype] || 0) + 1;
     if (failed) {
+      if (rtype === 'script') stats.scriptFail++;
       await route.abort('failed').catch(() => {});
       return true;
     }
@@ -309,7 +338,7 @@ function createProxySession(profile, kind) {
     // 50s atki na rahe. Server bhi timeout:30 par apna fallback
     // (US 2 attempt -> Telangana) isi hadd ke andar chalata hai.
     const reqTimeoutMs = rtype === 'document' ? 30000
-      : ['script', 'stylesheet'].includes(rtype) ? 25000 : 20000;
+      : ['script', 'stylesheet'].includes(rtype) ? 20000 : 15000;
     const payload = {
       url, method: req.method(), headers,
       session: sessionId, timeout: 30,
@@ -333,11 +362,14 @@ function createProxySession(profile, kind) {
       payload.state = 'Telangana';
     }
     firstRequest = false;
-    // Compression: bade jawab tunnel par katte hain, chhota jawab mango.
-    if (!headers['accept-encoding'] && !headers['Accept-Encoding']) {
-      headers['accept-encoding'] = 'gzip, deflate, br';
-    }
-    payload.compress = true;
+    // Compression MAT mango: gzip mangne par proxy base64 gzip bytes
+    // deta hai aur bot use kachcha fulfill kar deta tha — browser ko
+    // khali shell milta tha, script aati hi nahi thi (muse.ai
+    // FORM-404 ki jad, 2026-12-18 naapa: identity par 63 script +
+    // 1 input, gzip par 0 script). Identity par saaf text aata hai.
+    headers['accept-encoding'] = 'identity';
+    delete headers['Accept-Encoding'];
+    payload.compress = false;
     const postBuf = req.postDataBuffer();
     if (postBuf && postBuf.length) {
       const ct = headers['content-type'] || headers['Content-Type'] || '';
@@ -357,6 +389,7 @@ function createProxySession(profile, kind) {
     let outer = canCache ? cacheGet(url) : null;
     if (!outer) {
       const fetchOuter = async () => {
+        await acquire();
         try {
           const res = await fetch(`${cfg.base}/v1/proxy`, {
             method: 'POST',
@@ -370,7 +403,7 @@ function createProxySession(profile, kind) {
           try { o = JSON.parse(text); } catch (_) { o = null; }
           if (o && typeof o.body !== 'string') o = null;
           return o;
-        } catch (_) { return null; }
+        } catch (_) { return null; } finally { release(); }
       };
       if (canCache && inflight.has(url)) {
         cacheStats.deduped++;
@@ -384,6 +417,8 @@ function createProxySession(profile, kind) {
         outer = await fetchOuter();
       }
       if (outer && isTruncated(outer, rtype)) {
+        stats.truncRetry++;
+        if (rtype === 'script') stats.scriptTrunc++;
         const retry = await fetchOuter().catch(() => null);
         if (retry && !isTruncated(retry, rtype)) outer = retry;
         else if (['document', 'script'].includes(rtype)) outer = null;
@@ -391,6 +426,7 @@ function createProxySession(profile, kind) {
     }
 
     if (!outer) {
+      if (rtype === 'script') stats.scriptFail++;
       if (!['document', 'xhr', 'fetch'].includes(rtype)) {
         await route.abort('failed').catch(() => {});
         return true;
@@ -458,6 +494,34 @@ function createProxySession(profile, kind) {
     }
     // Binary (photo/font) body base64 me aati hai — pehle utf8 samajh
     // kar bigaad dete the, isliye font/photo band karne pade the.
+    // Base64 body gzip/brotli ho sakti hai (purani cache/compress
+    // jawab): pehle decode karo, warna browser khali shell dekhega.
+    if (outer.encoding === 'base64') {
+      try {
+        const rawBuf = Buffer.from(outer.body, 'base64');
+        let decoded = null;
+        if (rawBuf.length > 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b) {
+          decoded = zlib.gunzipSync(rawBuf);
+        } else if (/br/i.test(String(respHeaders['content-encoding'] || ''))) {
+          decoded = zlib.brotliDecompressSync(rawBuf);
+        }
+        if (decoded) outer = { ...outer, body: decoded.toString('utf8'), encoding: 'text' };
+      } catch (_) {}
+    }
+    if (rtype === 'document' && outer.encoding !== 'base64') {
+      stats.docBytes = Buffer.byteLength(outer.body, 'utf8');
+      stats.docScripts = (outer.body.match(/<script[\s>]/gi) || []).length;
+      stats.docIntegrity = (outer.body.match(/\sintegrity=/gi) || []).length;
+      // Proxy se aayi script ka byte badal sakta hai (compression/
+      // re-encode), SRI integrity use rok deti hai aur page khali
+      // shell reh jata hai. Apne proxy route par integrity hatao.
+      if (stats.docIntegrity) {
+        outer = { ...outer, body: outer.body.replace(/\sintegrity="[^"]*"/gi, '')
+          .replace(/\sintegrity='[^']*'/gi, '') };
+      }
+    }
+    if (rtype === 'script' && status < 400) stats.scriptOk++;
+    else if (rtype === 'script') stats.scriptFail++;
     const bodyBuf = outer.encoding === 'base64'
       ? Buffer.from(outer.body, 'base64')
       : Buffer.from(outer.body, 'utf8');
@@ -475,7 +539,7 @@ function createProxySession(profile, kind) {
     return true;
   }
 
-  return { sessionId, handle, get failed() { return failed; } };
+  return { sessionId, handle, stats, get failed() { return failed; } };
 }
 
 module.exports = { proxyConfig, createProxySession, parseMultipart, parseSetCookie, parseRawHttpResponse, isJunkRequest, isTruncated, cacheStats };

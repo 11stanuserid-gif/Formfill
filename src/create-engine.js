@@ -58,7 +58,16 @@ const REDIRECT_ONLY_MS = Number(process.env.CREATE_REDIRECT_ONLY_MS) || 18000;
 const REDIRECT_ONLY_JSERR_MS = Number(process.env.CREATE_REDIRECT_ONLY_JSERR_MS) || 15000;
 // Kul navigate budget: saari koshish milakar itne se zyada latkao mat,
 // warna FORM-404 wajah ke saath jaldi do (7-8 minute nahi).
-const NAV_BUDGET_MS = Number(process.env.CREATE_NAV_BUDGET_MS) || 150000;
+const NAV_BUDGET_MS = Number(process.env.CREATE_NAV_BUDGET_MS) || 170000;
+// Ek koshish ki pakki hadd: pehle waits jud-jud kar 120s ho jate the
+// (redirect 75 + form 6+20+SPA 35 + reload phir wahi), budget sirf
+// koshishon ke beech check hota tha isliye cap paar ho jata tha aur
+// Telangana backup tak bot pahuncha hi nahi. Ab har wait ek hi
+// attempt-deadline se katega, aur baaki koshishon ke liye samay
+// bacha kar rakha jayega.
+const ATTEMPT_CAP_MS = Number(process.env.CREATE_ATTEMPT_CAP_MS) || 75000;
+const EMPTY_SHELL_MS = Number(process.env.CREATE_EMPTY_SHELL_MS) || 20000;
+const remainMs = (deadline) => deadline ? Math.max(0, deadline - Date.now()) : Infinity;
 // Form ka intezaar (scroll/lazy-load ke baad bhi): dheemi site par form
 // der se aata hai, beech me issue mat do.
 const FORM_WAIT_MS = Number(process.env.CREATE_FORM_WAIT_MS) || 20000;
@@ -93,11 +102,13 @@ async function pageState(page) {
     .catch(() => null);
 }
 
-async function waitRedirectSettle(page, progress, label) {
-  const deadline = Date.now() + REDIRECT_WAIT_MS;
+async function waitRedirectSettle(page, progress, label, attemptDeadline) {
+  const deadline = Math.min(Date.now() + REDIRECT_WAIT_MS,
+    attemptDeadline || Infinity);
   const startedAt = Date.now();
   let lastUrl = null, stableSince = Date.now(), told = false, sawLoading = false;
   let emptySince = null, lastTellAt = 0;
+  let shellSig = null, shellSince = null;
   const tag = label ? ` (${label})` : '';
   while (Date.now() < deadline) {
     const st = await pageState(page);
@@ -110,6 +121,22 @@ async function waitRedirectSettle(page, progress, label) {
     // wait nahi (speed fix). Sirf button ho to chhota stable wait.
     if (st.fields) return true;
     if (st.buttons && Date.now() - stableSince >= 300) return true;
+    // Khali shell: page khula, elements hain, lekin form/button/link
+    // 0 aur koi badlav nahi (script fail/kati ho to aisa hota hai).
+    // 20s me agli koshish, 75s cap pura mat karo. Badlav dikhe to
+    // ghadi reset — asli slow render ko mauka milega.
+    if (!st.fields && !st.buttons && !st.links && (st.elements || 0) > 12 &&
+        (st.loading || st.ready !== 'complete')) {
+      const sig = `${st.elements}|${st.textLen}|${page.__jsErrors || 0}`;
+      if (sig !== shellSig) { shellSig = sig; shellSince = Date.now(); }
+      else if (Date.now() - shellSince >= EMPTY_SHELL_MS) {
+        if (!told && progress) {
+          try { await progress(`⏳ Page redirect/load ho raha hai${tag} — ruk kar wait kar raha hoon, issue nahi hai...`); } catch (_) {}
+        }
+        console.log(`[create] khali shell — jaldi agli koshish (elements=${st.elements || 0} textLen=${st.textLen || 0} jsErr=${page.__jsErrors || 0})`);
+        return 'empty-shell';
+      }
+    } else { shellSig = null; shellSince = null; }
     const loading = st.loading;
     if (loading) {
       sawLoading = true; stableSince = Date.now();
@@ -173,8 +200,8 @@ function usableInfo(info) {
   return (info.buttons || []).some((b) => ACTION_BTN_RE.test(b.text));
 }
 
-async function waitSettled(page, capMs = 6000) {
-  const deadline = Date.now() + capMs;
+async function waitSettled(page, capMs = 6000, attemptDeadline) {
+  const deadline = Math.min(Date.now() + capMs, attemptDeadline || Infinity);
   let info = await safeInspect(page).catch(() => null);
   while (!usableInfo(info) && Date.now() < deadline) {
     await page.waitForTimeout(250).catch(() => {});
@@ -187,6 +214,7 @@ async function waitSettled(page, capMs = 6000) {
 // button text/IP kabhi nahi. Agli baar bina site dekhe wajah pata chale.
 function logDiag(routeId, attempt, status, info, page, initialUrl) {
   const d = (info && info.diag) || {};
+  const ps = (page && page.__proxyStats) || {};
   let urlChanged = 0;
   try { urlChanged = initialUrl && page.url() !== initialUrl ? 1 : 0; } catch (_) {}
   console.log(
@@ -195,7 +223,11 @@ function logDiag(routeId, attempt, status, info, page, initialUrl) {
     `buttons=${(info && info.buttons.length) || 0} links=${d.links || 0} ` +
     `iframes=${(d.iframesSame || 0) + (d.iframesCross || 0)}(same=${d.iframesSame || 0},cross=${d.iframesCross || 0}) ` +
     `frames=${d.framesChecked || 0}/${d.frames || 0} canvas=${d.canvas || 0} ` +
-    `textLen=${d.textLen || 0} urlChanged=${urlChanged} jsErr=${(page && page.__jsErrors) || 0}`);
+    `textLen=${d.textLen || 0} urlChanged=${urlChanged} jsErr=${(page && page.__jsErrors) || 0} ` +
+    `req=${ps.req || 0} scriptOk=${ps.scriptOk || 0} scriptFail=${ps.scriptFail || 0} ` +
+    `scriptTrunc=${ps.scriptTrunc || 0} docBytes=${ps.docBytes || 0} docScripts=${ps.docScripts || 0} ` +
+    `integrity=${ps.docIntegrity || 0} junk=${ps.junk || 0} ` +
+    `types=${Object.entries(ps.types || {}).map(([k, v]) => k + ':' + v).join(',') || '-'}`);
 }
 
 
@@ -231,13 +263,18 @@ async function scrollPage(page) {
   }
 }
 
-async function preparePage(page, progress, label) {
-  const settle = await waitRedirectSettle(page, progress, label);
+async function preparePage(page, progress, label, deadline) {
+  const settle = await waitRedirectSettle(page, progress, label, deadline);
   if (settle === 'redirect-only') {
     // Redirect-only page par scroll/form-wait/reload sab bekaar hai —
     // turant wapas, caller naya proxy lekar agli koshish karega.
     const info = await safeInspect(page).catch(() => null);
     if (info && !usableInfo(info)) info.redirectOnly = true;
+    return info;
+  }
+  if (settle === 'empty-shell') {
+    const info = await safeInspect(page).catch(() => null);
+    if (info && !usableInfo(info)) info.emptyShell = true;
     return info;
   }
   // Form pehle se dikh raha ho to popup/mouse/scroll sab skip — turant
@@ -263,19 +300,30 @@ async function preparePage(page, progress, label) {
       return again;
     }
   }
-  let info = await waitSettled(page, Math.min(FORM_WAIT_MS, 6000));
+  // Static khali page (script hi nahi, elements kam): form apne aap
+  // nahi aayega, lamba wait/reload bekaar hai — jaldi agli koshish.
+  const fd = (first && first.diag) || {};
+  const ps = page.__proxyStats || {};
+  if (first && !usableInfo(first) && (fd.elements || 0) <= 20 &&
+      ps.docScripts === 0 && !fd.canvas) {
+    await page.waitForTimeout(1200).catch(() => {});
+    const again = await safeInspect(page).catch(() => first);
+    if (!usableInfo(again)) { again.emptyShell = true; return again; }
+    return again;
+  }
+  let info = await waitSettled(page, Math.min(FORM_WAIT_MS, 6000), deadline);
   if (usableInfo(info)) return info;
   // Neeche scroll par lazy form aata ho to wo bhi pakdo.
-  await scrollPage(page);
+  if (remainMs(deadline) > 8000) await scrollPage(page);
   await dismissPopups(page);
-  info = await waitSettled(page, FORM_WAIT_MS);
+  info = await waitSettled(page, FORM_WAIT_MS, deadline);
   if (usableInfo(info)) return info;
   // SPA shell aa gaya hai (elements zyada) lekin JS render dheema hai
   // (proxy par har script 5-15s): reload karke shuru se mat karo,
   // render pura hone ka aur samay do. x.com ~53s me khula tha.
   const d = (info && info.diag) || {};
   if ((d.elements || 0) > 20) {
-    info = await waitSettled(page, Math.max(FORM_WAIT_MS, 35000));
+    info = await waitSettled(page, Math.max(FORM_WAIT_MS, 35000), deadline);
     if (usableInfo(info)) return info;
   }
   await dismissPopups(page);
@@ -286,7 +334,7 @@ async function preparePage(page, progress, label) {
 // link hai (muse.ai jaisa). Asli user wahi link dabata hai — ek baar
 // follow karke dekho, usi proxy session/cookie ke saath. Captcha wala
 // page ho to ye nahi chalega (wahan iframe/input hota hai).
-async function followInterstitialLink(page) {
+async function followInterstitialLink(page, deadline) {
   const ok = await page.evaluate(() => {
     const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
       return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
@@ -301,7 +349,7 @@ async function followInterstitialLink(page) {
   }).catch(() => false);
   if (!ok) return false;
   console.log('[create] checking page ka ek link follow kiya');
-  await page.waitForLoadState('commit', { timeout: GOTO_TIMEOUT_MS }).catch(() => {});
+  await page.waitForLoadState('commit', { timeout: Math.max(3000, Math.min(GOTO_TIMEOUT_MS, remainMs(deadline))) }).catch(() => {});
   await page.waitForTimeout(1500).catch(() => {});
   return true;
 }
@@ -310,15 +358,16 @@ async function followInterstitialLink(page) {
 // form na mile to ek reload (JS fail/blank ki dawa) de kar phir taiyaar
 // karo. Phir bhi na mile to issue-code wala error — caller naya proxy
 // lekar phir try karega. Site naam/URL/text kabhi bahar nahi.
-async function loadOnce(page, url, progress, routeId, attempt, totalAttempts) {
-  const response = await page.goto(url, { waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS });
+async function loadOnce(page, url, progress, routeId, attempt, totalAttempts, deadline) {
+  const response = await page.goto(url, { waitUntil: 'commit',
+    timeout: Math.max(5000, Math.min(GOTO_TIMEOUT_MS, remainMs(deadline))) });
   const status = response ? response.status() : 0;
   // Block/link-galti wale status par lamba intezaar nahi: form dikhe to
   // aage, warna turant naya proxy. (5xx par checking page ho sakta hai,
   // wahan poora prepare chalega.)
   if (status === 403 || status === 404 || status === 429) {
     await dismissPopups(page);
-    const info = await waitSettled(page, 3000);
+    const info = await waitSettled(page, 3000, deadline);
     logDiag(routeId, attempt, status, info, page, url);
     if (usableInfo(info)) return { status, info };
     const err = new Error(status === 403 ? 'site-blocked-403'
@@ -329,17 +378,20 @@ async function loadOnce(page, url, progress, routeId, attempt, totalAttempts) {
     throw err;
   }
   const label = `koshish ${attempt}/${totalAttempts || attempt}`;
-  let info = await preparePage(page, progress, label);
-  if (!usableInfo(info) && status < 400 && await followInterstitialLink(page)) {
-    info = await preparePage(page, progress, label);
+  let info = await preparePage(page, progress, label, deadline);
+  if (!usableInfo(info) && status < 400 && remainMs(deadline) > 15000 &&
+      await followInterstitialLink(page, deadline)) {
+    info = await preparePage(page, progress, label, deadline);
   }
   const shellLoaded = info && info.diag && (info.diag.elements || 0) > 20;
-  if (!usableInfo(info) && status < 400 && !(info && info.redirectOnly) && !shellLoaded) {
+  if (!usableInfo(info) && status < 400 && !(info && info.redirectOnly) &&
+      !(info && info.emptyShell) && !shellLoaded && remainMs(deadline) > 20000) {
     // JS band/fail ya checking page: ek reload aksar khol deta hai.
     // Redirect-only/SPA-shell page par reload nahi — wahan naya proxy
     // ya render wait hi dawa hai, reload sab shuru se kar deta hai.
-    await page.reload({ waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS }).catch(() => {});
-    info = await preparePage(page, progress, label);
+    await page.reload({ waitUntil: 'commit',
+      timeout: Math.max(5000, Math.min(GOTO_TIMEOUT_MS, remainMs(deadline))) }).catch(() => {});
+    info = await preparePage(page, progress, label, deadline);
   }
   logDiag(routeId, attempt, status, info, page, url);
   if (usableInfo(info)) return { status, info };
@@ -377,7 +429,7 @@ const ROUTES = [
   // Server fallback har US request me hai (2 US attempt -> Telangana),
   // isliye bot ki apni koshish kam: kul 5, budget 150s — 201s wala
   // chakkar dobara na ho.
-  { id: 'us-desktop', via: 'proxy', kind: 'us', ua: 'desktop', label: 'US proxy', attempts: 2 },
+  { id: 'us-desktop', via: 'proxy', kind: 'us', ua: 'desktop', label: 'US proxy', attempts: 1 },
   { id: 'us-mobile', via: 'proxy', kind: 'us', ua: 'mobile', label: 'US proxy + mobile pehchan', attempts: 1 },
   { id: 'proxy-desktop', via: 'proxy', kind: 'in', ua: 'desktop', label: 'proxy', attempts: 1 },
   { id: 'proxy-mobile', via: 'proxy', kind: 'in', ua: 'mobile', label: 'proxy + mobile pehchan', attempts: 1 },
@@ -428,16 +480,25 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
         try {
           await progress(attemptTotal === 1
             ? `🌐 ${route.label} se page khol raha hoon (koshish 1/${totalAttempts})...`
-            : `🔀 Koshish ${attemptTotal}/${totalAttempts} — naya ${route.label} liya, page khol raha hoon...`);
+            : `🔀 Koshish ${attemptTotal}/${totalAttempts} — naya proxy liya (${route.label}), page khol raha hoon...`);
         } catch (_) {}
       }
       let ctx = null;
       let pg = null;
+      // Baaki koshishon ke liye samay bacha kar rakho taaki Telangana
+      // backup tak pakka pahunche; is koshish ki hadd usi se kategi.
+      const attemptsLeft = totalAttempts - attemptTotal;
+      const reserveMs = attemptsLeft *
+        Math.min(15000, NAV_BUDGET_MS / totalAttempts / 2);
+      const attemptDeadline = Math.min(
+        navStartedAt + NAV_BUDGET_MS - reserveMs,
+        Date.now() + ATTEMPT_CAP_MS);
       try {
         ctx = await newCreateContext(route); // har koshish naya proxy session
         pg = setupPage(await ctx.newPage());
+        pg.__proxyStats = ctx.__proxyStats;
         if (ctx.__profile) await fingerprint.applyToPage(pg, ctx.__profile);
-        const { info } = await loadOnce(pg, url, progress, route.id, attemptTotal, totalAttempts);
+        const { info } = await loadOnce(pg, url, progress, route.id, attemptTotal, totalAttempts, attemptDeadline);
         if (onDiag && info && info.diag) { try { onDiag(info.diag); } catch (_) {} }
         console.log(`[create] route ${route.id} kaam kar gaya (koshish ${attemptTotal})`);
         if (candidate) {
@@ -646,12 +707,16 @@ async function newCreateContext(route) {
     throw new Error('proxy-not-set');
   }
   const proxySession = createProxy.createProxySession(profile, route.kind);
+  context.__proxyStats = proxySession.stats;
   await context.route('**/*', async (r) => {
     const type = r.request().resourceType();
     // Bekaar heavy band (speed): photo/video/font/analytics/chat widget.
     // Proxy API par har request 5-15s leta hai. Captcha host aur
     // grid/challenge photo hamesha chalu (create-proxy.isJunkRequest).
-    if (createProxy.isJunkRequest(r.request().url(), type)) return r.abort().catch(() => {});
+    if (createProxy.isJunkRequest(r.request().url(), type)) {
+      proxySession.stats.junk++;
+      return r.abort().catch(() => {});
+    }
     if (proxySession) {
       const handled = await proxySession.handle(r, context).catch(() => false);
       if (handled) return;

@@ -111,6 +111,7 @@ function contextOptions(p) {
     locale: p.locale,
     timezoneId: p.timezoneId,
     colorScheme: p.colorScheme,
+    serviceWorkers: 'block',
     geolocation: p.geolocation,
     extraHTTPHeaders: {
       'accept-language': p.acceptLanguage || 'en-IN,en;q=0.9',
