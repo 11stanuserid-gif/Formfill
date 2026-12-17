@@ -17,6 +17,7 @@
 // Jani hui seema: jawab body string me aata hai, binary (photo) bigad
 // sakta hai; Set-Cookie header aaye to context me seedha set hota hai.
 const config = require('./config');
+const fingerprint = require('./fingerprint');
 
 function proxyConfig() {
   const base = String(config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond').replace(/\/+$/, '');
@@ -83,13 +84,95 @@ function guessContentType(req, outer, bodyText) {
   return 'text/plain; charset=utf-8';
 }
 
+// Set-Cookie ko poori details ke saath context me lagao: domain/path/
+// expires/secure/samesite gayab ho to checking wali site cookie ko
+// pehchanti nahi aur har baar checking par atki rehti hai.
+function parseSetCookie(sc, reqUrl) {
+  const parts = String(sc).split(';').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const i = parts[0].indexOf('=');
+  if (i < 1) return null;
+  const cookie = {
+    name: parts[0].slice(0, i).trim(),
+    value: parts[0].slice(i + 1).trim(),
+  };
+  let domain = null, path = null;
+  for (const attr of parts.slice(1)) {
+    const j = attr.indexOf('=');
+    const k = (j < 0 ? attr : attr.slice(0, j)).trim().toLowerCase();
+    const v = j < 0 ? '' : attr.slice(j + 1).trim();
+    if (k === 'domain' && v) domain = v.replace(/^\./, '');
+    else if (k === 'path' && v) path = v;
+    else if (k === 'expires' && v) {
+      const t = Date.parse(v);
+      if (!Number.isNaN(t)) cookie.expires = Math.floor(t / 1000);
+    } else if (k === 'max-age' && v) {
+      const n = Number(v);
+      if (Number.isFinite(n)) cookie.expires = Math.floor(Date.now() / 1000) + n;
+    } else if (k === 'secure') cookie.secure = true;
+    else if (k === 'httponly') cookie.httpOnly = true;
+    else if (k === 'samesite' && v) {
+      const s = v.toLowerCase();
+      cookie.sameSite = s === 'strict' ? 'Strict' : s === 'none' ? 'None' : 'Lax';
+    }
+  }
+  try {
+    const u = new URL(reqUrl);
+    if (domain) {
+      cookie.domain = domain;
+      cookie.path = path || '/';
+    } else {
+      cookie.url = u.origin + (path || '/');
+    }
+    if (u.protocol === 'https:' && cookie.sameSite === 'None') cookie.secure = true;
+  } catch (_) {
+    return null;
+  }
+  return cookie;
+}
+
+// Kachcha HTTP jawab ("HTTP/1.1 307 ...\r\nheader: value\r\n\r\nbody")
+// pehchano. Asli page ka text aisa nahi hota — pehli line status line
+// aur uske baad header jaisi linein honi chahiye, tabhi maano.
+function parseRawHttpResponse(body) {
+  const text = String(body || '');
+  const m = text.match(/^\s*HTTP\/1\.[01] (\d{3})[^\r\n]*(\r\n|\n)/);
+  if (!m) return null;
+  const rest = text.slice(m[0].length);
+  const sep = rest.match(/\r\n\r\n|\n\n/);
+  const head = sep ? rest.slice(0, sep.index) : rest;
+  const lines = head.split(/\r\n|\n/).filter((l) => l.trim());
+  if (!lines.length) return null;
+  const headers = {};
+  let headerLines = 0;
+  for (const line of lines) {
+    const i = line.indexOf(':');
+    if (i < 1 || /\s/.test(line.slice(0, i))) continue;
+    const k = line.slice(0, i).trim().toLowerCase();
+    const v = line.slice(i + 1).trim();
+    headerLines++;
+    if (k === 'set-cookie') {
+      if (!Array.isArray(headers[k])) headers[k] = [];
+      headers[k].push(v);
+    } else if (headers[k]) headers[k] += ', ' + v;
+    else headers[k] = v;
+  }
+  // Header jaisi linein kam hon to ye asal page text ho sakta hai.
+  if (headerLines < 2) return null;
+  return {
+    status: Number(m[1]),
+    headers,
+    body: sep ? rest.slice(sep.index + sep[0].length) : '',
+  };
+}
+
 /**
  * Ek run ka proxy session. handle(route, context) -> true matlab request
  * sambhal li (fulfill/abort), false matlab caller direct continue kare
  * (sirf non-http request par). Document/xhr/fetch proxy se fail ho to
  * abort + session failed — caller agla rasta try karega.
  */
-function createProxySession() {
+function createProxySession(profile) {
   const cfg = proxyConfig();
   const sessionId = newSessionId();
   let failed = false;
@@ -104,10 +187,13 @@ function createProxySession() {
       return true;
     }
 
-    const headers = {};
+    let headers = {};
     for (const [k, v] of Object.entries(req.headers())) {
       if (!STRIP_HEADERS.has(k.toLowerCase())) headers[k] = v;
     }
+    // Client hints profile se match karo: browser ka apna sec-ch-ua
+    // "HeadlessChrome" bolta tha, sakht site wahi pakad kar 403 deti thi.
+    headers = fingerprint.fixRequestHeaders(headers, profile, rtype);
     // Playwright route headers me sec-fetch-* nahi aate; asli Chrome har
     // request me bhejta hai, kami strict site ko bot signal lagti hai.
     if (!headers['sec-fetch-dest']) {
@@ -128,6 +214,9 @@ function createProxySession() {
     const payload = {
       url, method: req.method(), headers,
       session: sessionId, timeout: Math.ceil(reqTimeoutMs / 1000),
+      // India/Telangana exit mango: timezone/locale/geolocation se mel
+      // khaye. API ye field samajhta hai (na samjhe to ignore karega).
+      country: 'IN', state: 'Telangana',
     };
     const postBuf = req.postDataBuffer();
     if (postBuf && postBuf.length) {
@@ -168,7 +257,21 @@ function createProxySession() {
       return true;
     }
 
-    const status = Number(outer.status) || 200;
+    // Proxy API redirect wale jawab ko kabhi-kabhi kachcha HTTP text
+    // bana kar body me de deta hai ("HTTP/1.1 307 Temporary Redirect
+    // location: ..." — muse.ai root par naapa gaya, status 103 ke
+    // saath). Use pehchan kar asal status/headers/body alag karo,
+    // taaki browser redirect follow kare, kachcha text na dikhe.
+    const raw = parseRawHttpResponse(outer.encoding === 'base64' ? '' : outer.body);
+    if (raw) {
+      outer = { ...outer, status: raw.status, body: raw.body,
+        headers: { ...(outer.headers || {}), ...raw.headers } };
+    }
+    let status = Number(outer.status) || 200;
+    // Proxy API kabhi 103 (Early Hints) ko final status bata deta hai
+    // jabki body asal page ki hoti hai (muse.ai par dekha). 1xx ko
+    // 200 samjho, warna browser page ko aadha samajhta hai.
+    if (status >= 100 && status < 200) status = 200;
     const respHeaders = {};
     if (outer.headers && typeof outer.headers === 'object') {
       for (const [k, v] of Object.entries(outer.headers)) {
@@ -177,12 +280,7 @@ function createProxySession() {
         if (lk === 'set-cookie') {
           try {
             const list = Array.isArray(v) ? v : [String(v)];
-            const cookies = list.map((sc) => {
-              const [pair] = String(sc).split(';');
-              const i = pair.indexOf('=');
-              if (i < 1) return null;
-              return { name: pair.slice(0, i).trim(), value: pair.slice(i + 1).trim(), url: new URL(url).origin };
-            }).filter(Boolean);
+            const cookies = list.map((sc) => parseSetCookie(sc, url)).filter(Boolean);
             if (cookies.length && context) await context.addCookies(cookies).catch(() => {});
           } catch (_) {}
           continue;
@@ -190,12 +288,42 @@ function createProxySession() {
         respHeaders[k] = Array.isArray(v) ? v.join(', ') : String(v);
       }
     }
+    // Redirect ko 307 fulfill mat karo: browser use follow karte waqt
+    // route se bahar nikal jata hai aur request DIRECT chali jati hai
+    // (proxy-only niyam toot-ta hai, test me pakda gaya). Document GET
+    // par meta/JS redirect wala page do — agli request phir proxy se
+    // hi jayegi, cookie bhi saath rahegi.
+    const location = respHeaders.location || respHeaders.Location;
+    if (rtype === 'document' && req.method() === 'GET' &&
+        status >= 300 && status < 400 && location) {
+      let target = location;
+      try { target = new URL(location, url).toString(); } catch (_) {}
+      delete respHeaders.location;
+      delete respHeaders.Location;
+      const esc = target.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+      const body = '<!doctype html><html><head><meta charset="utf-8">' +
+        `<meta http-equiv="refresh" content="0;url=${esc}"></head><body>` +
+        `<script>location.replace(${JSON.stringify(target)});</script>` +
+        `<a href="${esc}">Continue</a></body></html>`;
+      try {
+        await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', headers: respHeaders, body });
+      } catch (_) {
+        await route.abort('failed').catch(() => {});
+        failed = true;
+      }
+      return true;
+    }
+    // Binary (photo/font) body base64 me aati hai — pehle utf8 samajh
+    // kar bigaad dete the, isliye font/photo band karne pade the.
+    const bodyBuf = outer.encoding === 'base64'
+      ? Buffer.from(outer.body, 'base64')
+      : Buffer.from(outer.body, 'utf8');
     try {
       await route.fulfill({
         status,
-        contentType: guessContentType(req, outer, outer.body),
+        contentType: guessContentType(req, outer, outer.encoding === 'base64' ? '' : outer.body),
         headers: respHeaders,
-        body: Buffer.from(outer.body, 'utf8'),
+        body: bodyBuf,
       });
     } catch (_) {
       await route.abort('failed').catch(() => {});
@@ -207,4 +335,4 @@ function createProxySession() {
   return { sessionId, handle, get failed() { return failed; } };
 }
 
-module.exports = { proxyConfig, createProxySession, parseMultipart };
+module.exports = { proxyConfig, createProxySession, parseMultipart, parseSetCookie, parseRawHttpResponse };

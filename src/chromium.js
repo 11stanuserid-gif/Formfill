@@ -208,7 +208,15 @@ async function launchOnce(cfg) {
     launchOpts.proxy = { server: chromiumProxy, bypass: 'localhost,127.0.0.1' };
   }
   try {
-    const browser = await loadChromium().launch(launchOpts);
+    // Full Chromium (channel) headless-shell se zyada asli lagta hai:
+    // plugins=5, pdfViewerEnabled=true, window.chrome.loadTimes/csi.
+    // Na mile to purana tareeka (headless shell) chalega.
+    let browser;
+    try {
+      browser = await loadChromium().launch({ ...launchOpts, channel: 'chromium' });
+    } catch (_) {
+      browser = await loadChromium().launch(launchOpts);
+    }
     localLaunches++;
     return { browser, kind: 'local' };
   } catch (e) {
@@ -280,7 +288,8 @@ async function testChromiumConnection() {
       ({ browser, kind } = await connectRemote(cfg));
     } else {
       const launchOpts = { headless: true, args: antiblock.launchArgs() };
-      browser = await loadChromium().launch(launchOpts).catch((e) => {
+      browser = await loadChromium().launch({ ...launchOpts, channel: 'chromium' })
+        .catch(() => loadChromium().launch(launchOpts)).catch((e) => {
         throw chromiumError(
           `Local Chromium launch fail: ${String((e && e.message) || e).split('\n')[0]}. ` +
           'Installer --with-chromium se chalao ya Browser Mode = API karo.',

@@ -58,6 +58,7 @@ async function startMockProxy(config, opts = {}) {
           if (over) {
             return sendJson(200, {
               body: over.body, status: over.status || 200,
+              encoding: over.encoding || 'text',
               headers: over.headers || { 'content-type': 'text/html' },
               proxy_ip: `203.0.113.${10 + idx}`, country_fallback: false,
             });

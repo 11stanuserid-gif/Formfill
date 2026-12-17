@@ -21,7 +21,6 @@
 // screenshot user se, asli captcha sirf Arkose API se (bot khud checkbox
 // nahi dabata).
 const chromiumMod = require('./chromium');
-const antiblock = require('./antiblock');
 const { inspectPage, classifyField, promptFor, pickButton } = require('./create-detect');
 const { solveCaptcha, injectToken, startCaptchaPrefetch, isTokenFresh } = require('./create-captcha');
 const { randomName, randomDob, formatDobForField, randomUsername, randomPassword } = require('./create-autofill');
@@ -29,6 +28,7 @@ const emailApi = require('./email-api');
 const privacy = require('./privacy');
 const { normalizeUrl } = require('./create-url');
 const createProxy = require('./create-proxy');
+const fingerprint = require('./fingerprint');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -64,7 +64,10 @@ const NAV_BUDGET_MS = Number(process.env.CREATE_NAV_BUDGET_MS) || 180000;
 const FORM_WAIT_MS = Number(process.env.CREATE_FORM_WAIT_MS) || 20000;
 // Har route par kitni koshish, har koshish NAYA proxy session (naya IP)
 // — Form Fill ki tarah. Ek IP par atke mat raho.
-const PROXY_ATTEMPTS = Math.max(1, Number(process.env.CREATE_PROXY_ATTEMPTS) || 3);
+// Sakht site (x/muse jaisi) kuch IP ko 403/checking deti hai, kuch ko
+// khol deti hai — isliye har route par 4 naye IP. 403 par koshish jaldi
+// khatm hoti hai, kul budget cap phir bhi barkarar hai.
+const PROXY_ATTEMPTS = Math.max(1, Number(process.env.CREATE_PROXY_ATTEMPTS) || 4);
 const LOADING_RE = /redirecting|please wait|just a moment|checking your browser|verifying you|one moment|taking you|wait a moment|loading\.\.\.|page is loading/i;
 
 async function pageState(page) {
@@ -139,8 +142,14 @@ async function waitRedirectSettle(page, progress, label) {
         (st.buttons || 0) <= 1 && (st.links || 0) <= 1;
       if (redirectOnly) {
         if (!emptySince) emptySince = Date.now();
-        const cap = (page.__jsErrors || 0) > 0
-          ? REDIRECT_ONLY_JSERR_MS : REDIRECT_ONLY_MS;
+        // Checking/security page par text zyada hota hai (muse.ai jaisa
+        // textLen~4900) — use apna checking khatm karne ka zyada samay
+        // do, khali redirect page ko jaldi chhodo. Captcha khud solve/
+        // click kabhi nahi, sirf wait.
+        const cap = (st.textLen || 0) > 1000
+          ? Math.max(REDIRECT_ONLY_MS, 30000)
+          : (page.__jsErrors || 0) > 0
+            ? REDIRECT_ONLY_JSERR_MS : REDIRECT_ONLY_MS;
         if (Date.now() - emptySince >= cap) {
           console.log(`[create] redirect-only page — jaldi agli koshish (elements=${st.elements || 0} jsErr=${page.__jsErrors || 0})`);
           return 'redirect-only';
@@ -243,6 +252,12 @@ async function preparePage(page, progress, label) {
     return info;
   }
   await dismissPopups(page);
+  // Halki mouse harkat: bilkul sthir cursor bhi ek nishan hai.
+  try {
+    const vp = page.viewportSize() || { width: 800, height: 600 };
+    await page.mouse.move(vp.width * 0.3, vp.height * 0.4, { steps: 8 });
+    await page.mouse.move(vp.width * 0.55, vp.height * 0.6, { steps: 8 });
+  } catch (_) {}
   // Bilkul khali page (kuch element hi nahi) par lamba intezaar bekaar
   // hai — chhota mauka de kar wapas, caller reload/naya proxy karega.
   const first = await safeInspect(page).catch(() => null);
@@ -263,8 +278,40 @@ async function preparePage(page, progress, label) {
   await dismissPopups(page);
   info = await waitSettled(page, FORM_WAIT_MS);
   if (usableInfo(info)) return info;
+  // SPA shell aa gaya hai (elements zyada) lekin JS render dheema hai
+  // (proxy par har script 5-15s): reload karke shuru se mat karo,
+  // render pura hone ka aur samay do. x.com ~53s me khula tha.
+  const d = (info && info.diag) || {};
+  if ((d.elements || 0) > 20) {
+    info = await waitSettled(page, Math.max(FORM_WAIT_MS, 35000));
+    if (usableInfo(info)) return info;
+  }
   await dismissPopups(page);
   return safeInspect(page).catch(() => info);
+}
+
+// Checking/security interstitial: page par form/button nahi, sirf ek
+// link hai (muse.ai jaisa). Asli user wahi link dabata hai — ek baar
+// follow karke dekho, usi proxy session/cookie ke saath. Captcha wala
+// page ho to ye nahi chalega (wahan iframe/input hota hai).
+async function followInterstitialLink(page) {
+  const ok = await page.evaluate(() => {
+    const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+      return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+    const links = [...document.querySelectorAll('a[href]')].filter(vis);
+    const inputs = [...document.querySelectorAll('input,select,textarea')].filter(vis).length;
+    const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(vis).length;
+    const textLen = ((document.body && document.body.innerText) || '').trim().length;
+    if (links.length !== 1 || inputs || buttons || textLen < 200) return false;
+    if (!/^https?:\/\//i.test(links[0].href)) return false;
+    links[0].click();
+    return true;
+  }).catch(() => false);
+  if (!ok) return false;
+  console.log('[create] checking page ka ek link follow kiya');
+  await page.waitForLoadState('commit', { timeout: GOTO_TIMEOUT_MS }).catch(() => {});
+  await page.waitForTimeout(1500).catch(() => {});
+  return true;
 }
 
 // Ek koshish (hamesha proxy se): commit par ruko, page taiyaar karo,
@@ -291,9 +338,14 @@ async function loadOnce(page, url, progress, routeId, attempt, totalAttempts) {
   }
   const label = `koshish ${attempt}/${totalAttempts || attempt}`;
   let info = await preparePage(page, progress, label);
-  if (!usableInfo(info) && status < 400 && !(info && info.redirectOnly)) {
+  if (!usableInfo(info) && status < 400 && await followInterstitialLink(page)) {
+    info = await preparePage(page, progress, label);
+  }
+  const shellLoaded = info && info.diag && (info.diag.elements || 0) > 20;
+  if (!usableInfo(info) && status < 400 && !(info && info.redirectOnly) && !shellLoaded) {
     // JS band/fail ya checking page: ek reload aksar khol deta hai.
-    // Redirect-only page par reload nahi — naya proxy hi dawa hai.
+    // Redirect-only/SPA-shell page par reload nahi — wahan naya proxy
+    // ya render wait hi dawa hai, reload sab shuru se kar deta hai.
     await page.reload({ waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS }).catch(() => {});
     info = await preparePage(page, progress, label);
   }
@@ -381,6 +433,7 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
       try {
         ctx = await newCreateContext(route); // har koshish naya proxy session
         pg = setupPage(await ctx.newPage());
+        if (ctx.__profile) await fingerprint.applyToPage(pg, ctx.__profile);
         const { info } = await loadOnce(pg, url, progress, route.id, attemptTotal, totalAttempts);
         if (onDiag && info && info.diag) { try { onDiag(info.diag); } catch (_) {} }
         console.log(`[create] route ${route.id} kaam kar gaya (koshish ${attemptTotal})`);
@@ -575,27 +628,12 @@ async function newCreateContext(route) {
   const browser = await chromiumMod.getSharedBrowser();
   const major = String(browser.version() || '131').split('.')[0] || '131';
   const mobile = route && route.ua === 'mobile';
-  const context = await browser.newContext(mobile ? {
-    viewport: { width: 412, height: 915 },
-    screen: { width: 412, height: 915 },
-    deviceScaleFactor: 2.625,
-    isMobile: true,
-    hasTouch: true,
-    userAgent: `Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Mobile Safari/537.36`,
-    locale: 'en-IN',
-    timezoneId: 'Asia/Kolkata',
-    colorScheme: 'light',
-  } : {
-    viewport: { width: 1600, height: 900 },
-    screen: { width: 1600, height: 900 },
-    deviceScaleFactor: 1,
-    isMobile: false,
-    hasTouch: false,
-    userAgent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
-    locale: 'en-IN',
-    timezoneId: 'Asia/Kolkata',
-    colorScheme: 'light',
-  });
+  // Har proxy session ka apna consistent fingerprint: UA, client hints,
+  // screen, WebGL, hardware — sab match. HeadlessChrome wala nishan
+  // (sec-ch-ua/userAgentData) sakht site ko 403 dilata tha.
+  const profile = fingerprint.makeProfile(mobile, major);
+  const context = await browser.newContext(fingerprint.contextOptions(profile));
+  context.__profile = profile;
   // Bhari media/font load mat karo — dheemi site par form jaldi aaye.
   // Photo/script nahi roke: grid screenshot aur page ka kaam unse hai.
   // Proxy route par baaki har request Arkose proxy se jayegi.
@@ -604,9 +642,12 @@ async function newCreateContext(route) {
   if (!route || route.via !== 'proxy' || !createProxy.proxyConfig().configured) {
     throw new Error('proxy-not-set');
   }
-  const proxySession = createProxy.createProxySession();
+  const proxySession = createProxy.createProxySession(profile);
   await context.route('**/*', async (r) => {
     const type = r.request().resourceType();
+    // Bhari media + font roko: proxy API par har request 5-15s leta hai,
+    // font ki 3 request hi SPA render ko 30s peeche kar deti thi (x.com
+    // naapa gaya). Photo chalu hai (grid screenshot ke liye chahiye).
     if (type === 'media' || type === 'font') return r.abort().catch(() => {});
     if (proxySession) {
       const handled = await proxySession.handle(r, context).catch(() => false);
@@ -614,18 +655,7 @@ async function newCreateContext(route) {
     }
     return r.continue().catch(() => {});
   }).catch(() => {});
-  try { await context.addInitScript(antiblock.stealthInitScript()); } catch (_) {}
-  await context.addInitScript((isMobile) => {
-    // Har define try me: dobara define par error aaye to wo site ka
-    // JS error gin liya jata tha aur redirect jaldi kat jata tha.
-    const def = (obj, key, val) => {
-      try { Object.defineProperty(obj, key, { get: () => val }); } catch (_) {}
-    };
-    def(navigator, 'webdriver', undefined);
-    def(navigator, 'languages', ['en-IN', 'en']);
-    def(navigator, 'platform', isMobile ? 'Linux armv8l' : 'Win32');
-    try { if (!window.chrome) window.chrome = { runtime: {} }; } catch (_) {}
-  }, mobile).catch(() => {});
+  await context.addInitScript(fingerprint.initScript(profile), profile).catch(() => {});
   return context;
 }
 

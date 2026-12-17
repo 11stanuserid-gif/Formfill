@@ -123,7 +123,15 @@ function newProfile() {
 
 // Chromium launch flags that drop the most obvious automation marker.
 function launchArgs() {
-  return ['--disable-blink-features=AutomationControlled', '--disable-dev-shm-usage'];
+  return [
+    '--disable-blink-features=AutomationControlled',
+    '--disable-dev-shm-usage',
+    '--lang=en-IN',
+    '--no-first-run',
+    '--disable-default-apps',
+    '--disable-component-update',
+    '--mute-audio',
+  ];
 }
 
 // Minimal init script: hide the webdriver flag and present a normal
