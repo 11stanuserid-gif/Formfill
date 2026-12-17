@@ -264,6 +264,7 @@ function issueFor(raw, fallbackCode) {
   const pick = (code, label) => ({ code, label, message: `Issue: ${label} (code: ${code})` });
   if (/privacy locked|locked hai|passphrase/.test(t)) return pick('LOCK-423', 'privacy locked hai, admin unlock kare');
   if (/run-timeout|run timeout|bahut der ho gayi|run atka/.test(t)) return pick('RUN-408', 'run me bahut der ho gayi, band kar diya — dobara try karo');
+  if (/proxy-not-set|proxy set nahi/.test(t)) return pick('PROXY-503', 'proxy set nahi hai — admin panel me proxy key dalo, page direct nahi khulega');
   if (/form nahi mila|no form|empty-fields|khali fields/.test(t)) return pick('FORM-404', 'page par form nahi mila');
   if (/button nahi mila|submit button|button not found|no button/.test(t)) return pick('BTN-404', 'page par button nahi mila');
   if (/image challenge|grid|tile/.test(t)) return pick('GRID-422', 'image challenge pura nahi hua');

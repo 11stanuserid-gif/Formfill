@@ -18,6 +18,8 @@ delete process.env.BOT_TOKEN;
 process.env.CREATE_GOTO_TIMEOUT_MS = '4000';
 process.env.CREATE_SETTLE_MS = '1500';
 process.env.CREATE_RETRY_DELAY_MS = '200';
+process.env.CREATE_FORM_WAIT_MS = '2500';
+process.env.CREATE_PROXY_ATTEMPTS = '2';
 
 let pass = 0, fail = 0;
 function check(name, cond, extra) {
@@ -35,8 +37,10 @@ const FORM = `<!doctype html><html><body>
 const SUCCESS = '<!doctype html><html><body><h1>Account created successfully</h1></body></html>';
 
 let flakyHits = 0;
+let directHits = 0; // bina proxy header wali request = direct (kabhi nahi honi chahiye)
 const sockets = new Set();
 const server = http.createServer((req, res) => {
+  if (req.headers['x-mock-proxy'] !== '1') directHits++;
   const u = new URL(req.url, 'http://127.0.0.1');
   if (u.pathname === '/signup') {
     req.resume();
@@ -44,11 +48,12 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (u.pathname === '/slow') {
-    // Form turant, lekin page ka baaki load 15s atka + hang script/photo.
+    // Form turant, lekin hang script/photo 15s atke. (Proxy se document
+    // poora aata hai, isliye dheemi cheez subresource me rakhi hai —
+    // bot ko unka intezaar kiye bina form pakadna hai.)
     res.writeHead(200, { 'Content-Type': 'text/html' });
-    res.write(FORM.replace('</body>',
+    res.end(FORM.replace('</body>',
       '<script src="/hang.js"></script><img src="/hang.png"></body>'));
-    setTimeout(() => { try { res.end('<!--done-->'); } catch (_) {} }, 15000);
     return;
   }
   if (u.pathname === '/hang.js' || u.pathname === '/hang.png') {
@@ -108,41 +113,6 @@ const server = http.createServer((req, res) => {
 });
 server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
 
-// Mock Arkose proxy API: payload.url ko apni taraf se (proxy exit jaisa)
-// x-mock-proxy header ke saath kholta hai, outer {body,status,headers} deta hai.
-const proxyServer = http.createServer((req, res) => {
-  let data = '';
-  req.on('data', (d) => { data += d; });
-  req.on('end', async () => {
-    try {
-      const payload = JSON.parse(data || '{}');
-      const headers = { ...(payload.headers || {}), 'x-mock-proxy': '1' };
-      delete headers.host; delete headers['content-length'];
-      let body = payload.body;
-      if (payload.form) {
-        body = new URLSearchParams(payload.form).toString();
-        headers['content-type'] = 'application/x-www-form-urlencoded';
-      }
-      const r = await fetch(payload.url, {
-        method: payload.method || 'GET', headers,
-        body: ['GET', 'HEAD'].includes(payload.method || 'GET') ? undefined : body,
-        redirect: 'manual',
-      });
-      const text = await r.text();
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        body: text, status: r.status,
-        headers: { 'content-type': r.headers.get('content-type') || 'text/html' },
-        proxy_ip: '203.0.113.9', country_fallback: false,
-      }));
-    } catch (e) {
-      res.writeHead(502, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'mock proxy fail' }));
-    }
-  });
-});
-proxyServer.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
-
 async function main() {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
@@ -152,6 +122,7 @@ async function main() {
   const config = require('../src/config');
   db.getDb();
   config.set('BROWSER_MODE', 'local');
+  const mockProxy = await require('./mock-proxy').startMockProxy(config);
   const { runCreate } = require('../src/create-engine');
   const { normalizeUrl, looksLikeUrl } = require('../src/create-url');
   const privacy = require('../src/privacy');
@@ -222,17 +193,12 @@ async function main() {
   const checking = await runSetup(`${base}/checking`);
   check('checking page ke baad setup pura hua', checking.ok === true, checking.summary);
 
-  // Ab proxy rasta chalu karo (mock Arkose).
-  await new Promise((r) => proxyServer.listen(0, '127.0.0.1', r));
-  config.set('ARKOSE_BASE', `http://127.0.0.1:${proxyServer.address().port}`);
-  config.set('ARKOSE_PROXY_KEY', 'mock-proxy-key');
-
   console.log('— Direct band, proxy par khula —');
   const viaProxy = await runSetup(`${base}/proxy-only`);
   check('proxy raste se setup pura hua', viaProxy.ok === true, viaProxy.summary);
   check('kaam wala rasta proxy-desktop hai', viaProxy.route === 'proxy-desktop', viaProxy.route);
-  check('try hue raste me direct phir proxy hai',
-    JSON.stringify(viaProxy.routesTried) === JSON.stringify(['direct', 'proxy']),
+  check('sirf proxy rasta try hua, direct kabhi nahi',
+    JSON.stringify(viaProxy.routesTried) === JSON.stringify(['proxy']),
     JSON.stringify(viaProxy.routesTried));
 
   console.log('— Sirf proxy + mobile pehchan par khula —');
@@ -248,7 +214,7 @@ async function main() {
     ask: async (prompt, field) => (field.kind === 'email' ? 'route.test@example.com' : 'test'),
   });
   check('saved raste se setup pura hua', savedRun.ok === true, savedRun.summary);
-  check('direct try hi nahi hua', JSON.stringify(savedRun.routesTried) === JSON.stringify(['proxy']),
+  check('saved raste par bhi sirf proxy try hua', JSON.stringify(savedRun.routesTried) === JSON.stringify(['proxy']),
     JSON.stringify(savedRun.routesTried));
 
   console.log('— Rasta site ke saath encrypted save —');
@@ -271,9 +237,13 @@ async function main() {
   check('summary/log me site ka text nahi gaya', !allText.includes('secret-site-text'));
   check('summary/log me URL nahi gaya', !/https?:\/\//.test(allText));
 
+  check('site par direct request ek bhi nahi gayi', directHits === 0, `directHits=${directHits}`);
+  check('har koshish par naya proxy session manga gaya',
+    mockProxy.sessions.length >= 6 && new Set(mockProxy.sessions).size === mockProxy.sessions.length,
+    `sessions=${mockProxy.sessions.length}`);
+  mockProxy.close();
   for (const s of sockets) s.destroy();
   server.close();
-  proxyServer.close();
   console.log(`\nPage-load test: ${pass} PASS, ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 }

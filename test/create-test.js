@@ -12,6 +12,12 @@ process.env.DATA_DIR = tmp;
 process.env.ADMIN_TELEGRAM_ID = '111';
 process.env.ADMIN_PASSWORD = 'testpass123';
 delete process.env.BOT_TOKEN;
+process.env.CREATE_GOTO_TIMEOUT_MS = process.env.CREATE_GOTO_TIMEOUT_MS || '8000';
+process.env.CREATE_SETTLE_MS = process.env.CREATE_SETTLE_MS || '1500';
+process.env.CREATE_RETRY_DELAY_MS = '200';
+process.env.CREATE_FORM_WAIT_MS = '4000';
+process.env.CREATE_PROXY_ATTEMPTS = '2';
+process.env.CREATE_REDIRECT_WAIT_MS = process.env.CREATE_REDIRECT_WAIT_MS || '12000';
 
 let pass = 0, fail = 0;
 function check(name, cond, extra) {
@@ -170,6 +176,7 @@ async function main() {
   config.set('ARKOSE_CAPTCHA_KEY', 'mock-arkose-key');
   config.set('EMAIL_API_BASE', `http://127.0.0.1:${apiPort}`);
   config.set('EMAIL_API_KEY', 'mock-email-key');
+  await require('./mock-proxy').startMockProxy(config, { fallbackBase: `http://127.0.0.1:${apiPort}` });
   db.upsertUser({ telegram_id: 111, username: 'admin', first_name: 'Admin' });
   db.upsertUser({ telegram_id: 222, username: 'user2', first_name: 'User' });
   db.getDb().prepare('UPDATE users SET gate_passed = 1').run();

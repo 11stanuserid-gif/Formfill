@@ -3,8 +3,10 @@
 // andar chalta hai, fields/buttons/captcha/challenge ki jaankari deta hai.
 // Classification Node me hoti hai (classifyField).
 
-async function inspectPage(page) {
-  return page.evaluate(() => {
+// Ek frame ke andar ki jaanch. Cross-origin iframe ka form main frame
+// se nahi dikhta, isliye inspectPage har frame me alag chalata hai aur
+// idx ka base aage badhata hai taaki click/fill sahi frame me lage.
+function inspectFrameInPage({ fieldBase, btnBase }) {
     const visible = (el) => {
       const s = getComputedStyle(el);
       const r = el.getBoundingClientRect();
@@ -18,12 +20,8 @@ async function inspectPage(page) {
         root.querySelectorAll(selector).forEach((el) => out.push(el));
         root.querySelectorAll('*').forEach((el) => {
           if (el.shadowRoot) walk(el.shadowRoot);
-          // Same-origin iframe ke andar ka form/button bhi — kai site
-          // signup iframe me rakhti hain, wahi miss ho jata tha aur
-          // setup me khali list ke saath sirf "dobara" bachta tha.
-          if (el.tagName === 'IFRAME') {
-            try { if (el.contentDocument) walk(el.contentDocument); } catch (_) {}
-          }
+          // Iframe (same ya cross-origin) inspectPage frame-by-frame
+          // dekhta hai — yahan walk karne se dohra gin liya jayega.
         });
       };
       walk(document);
@@ -64,12 +62,12 @@ async function inspectPage(page) {
       }
       if (el.disabled || el.readOnly) return;
       if (el.value && type !== 'checkbox' && type !== 'radio') return; // already filled
-      el.setAttribute('data-sfb-idx', String(i));
+      el.setAttribute('data-sfb-idx', String(fieldBase + i));
       // Captcha widget ke andar wala checkbox bot KHUD tick nahi karega —
       // asli captcha sirf Arkose API se solve hoga (engine isse skip karta hai)
       const capWidget = el.closest('.g-recaptcha, .h-captcha, .cf-turnstile[data-sitekey]');
       fields.push({
-        idx: i,
+        idx: fieldBase + i,
         tag: el.tagName.toLowerCase(),
         type,
         inCaptchaWidget: capWidget
@@ -102,7 +100,7 @@ async function inspectPage(page) {
         ? `icon:${Math.round(r0.x)},${Math.round(r0.y)}` : text.toLowerCase();
       if (seenBtnText.has(key)) return; // ek hi naam ke dohraaye button ek baar
       seenBtnText.add(key);
-      const idx = buttons.length;
+      const idx = btnBase + buttons.length;
       el.setAttribute('data-sfb-btn', String(idx));
       buttons.push({ idx, text: text.slice(0, 60), type: (el.getAttribute('type') || '').toLowerCase() });
     };
@@ -206,10 +204,7 @@ async function inspectPage(page) {
     // Verify checkbox / math sawal / image grid / checkpoint / blocked /
     // purane accounts list / video verification — sab pehchano taaki
     // engine rukne ke bajaye user se puchh kar aage badh sake.
-    let bodyAll = document.body?.innerText || '';
-    document.querySelectorAll('iframe').forEach((f) => {
-      try { bodyAll += ' ' + (f.contentDocument?.body?.innerText || ''); } catch (_) {}
-    });
+    const bodyAll = document.body?.innerText || '';
     const bodyRaw = bodyAll.replace(/\s+/g, ' ').trim();
     const errText = [...document.querySelectorAll('.err, [role="alert"]')]
       .filter(visible).map((e) => (e.innerText || '').trim()).filter(Boolean).join(' ').slice(0, 300);
@@ -242,14 +237,87 @@ async function inspectPage(page) {
     };
     const demoOtp = (bodyRaw.match(/demo otp:?\s*(\d{4,8})/i) || [])[1] || null;
 
+    // Masked diagnostics: sirf ginti bahar jati hai, text/URL kabhi nahi.
+    let iframesSame = 0, iframesCross = 0;
+    document.querySelectorAll('iframe').forEach((f) => {
+      let same = false;
+      try { same = !!f.contentDocument; } catch (_) {}
+      if (same) iframesSame++; else iframesCross++;
+    });
+    const diag = {
+      elements: document.querySelectorAll('*').length,
+      inputs: els.length,
+      buttonsRaw: collectAll('button, a[href], [role=button], [onclick]').length,
+      links: document.querySelectorAll('a[href]').length,
+      iframesSame, iframesCross,
+      canvas: document.querySelectorAll('canvas').length,
+      textLen: bodyRaw.length,
+    };
     return {
       url: location.href,
       title: document.title,
       heading: (document.querySelector('h1,h2')?.innerText || '').trim().slice(0, 120),
       bodyText: bodyRaw.slice(0, 1200),
       fields, buttons, captcha, prefetchCaptcha, challenge, demoOtp,
+      rawFieldEls: els.length, diag,
     };
-  });
+  }
+
+async function inspectPage(page) {
+  const frames = page.frames();
+  let fieldBase = 0, btnBase = 0, framesChecked = 0, framesSkipped = 0;
+  const merged = {
+    url: '', title: '', heading: '', bodyText: '',
+    fields: [], buttons: [], captcha: null, prefetchCaptcha: null,
+    challenge: {
+      verifyHuman: false, checkpoint: false, wasThisYou: false,
+      videoVerification: false, accountsList: false, blocked: false,
+      cooldownMinutes: null, mathQuestion: null, grid: null, errText: '',
+    },
+    demoOtp: null,
+    diag: { elements: 0, inputs: 0, buttonsRaw: 0, links: 0,
+      iframesSame: 0, iframesCross: 0, canvas: 0, textLen: 0,
+      frames: frames.length, framesChecked: 0, framesSkipped: 0 },
+  };
+  for (const frame of frames) {
+    const furl = frame.url() || '';
+    // Captcha widget wale frame ke andar ka checkbox bot kabhi nahi
+    // dabata — us frame ko field/button ke liye skip karo.
+    if (frame !== page.mainFrame() &&
+        /recaptcha|hcaptcha|challenges\.cloudflare\.com|turnstile/i.test(furl)) {
+      framesSkipped++;
+      continue;
+    }
+    const info = await frame.evaluate(inspectFrameInPage, { fieldBase, btnBase })
+      .catch(() => null);
+    if (!info) { framesSkipped++; continue; }
+    framesChecked++;
+    fieldBase += info.rawFieldEls || 0;
+    btnBase += info.buttons.length;
+    if (!merged.url) {
+      merged.url = info.url; merged.title = info.title; merged.heading = info.heading;
+    }
+    merged.bodyText = `${merged.bodyText} ${info.bodyText}`.trim().slice(0, 1600);
+    merged.fields.push(...info.fields);
+    merged.buttons.push(...info.buttons);
+    if (!merged.captcha && info.captcha) merged.captcha = info.captcha;
+    if (!merged.prefetchCaptcha && info.prefetchCaptcha) merged.prefetchCaptcha = info.prefetchCaptcha;
+    if (!merged.demoOtp && info.demoOtp) merged.demoOtp = info.demoOtp;
+    const a = merged.challenge, b = info.challenge || {};
+    for (const k of ['verifyHuman', 'checkpoint', 'wasThisYou', 'videoVerification', 'accountsList', 'blocked']) {
+      a[k] = a[k] || !!b[k];
+    }
+    if (a.cooldownMinutes == null && b.cooldownMinutes != null) a.cooldownMinutes = b.cooldownMinutes;
+    if (!a.mathQuestion && b.mathQuestion) a.mathQuestion = b.mathQuestion;
+    if (!a.grid && b.grid) a.grid = b.grid;
+    if (b.errText) a.errText = `${a.errText} ${b.errText}`.trim().slice(0, 300);
+    for (const k of ['elements', 'inputs', 'buttonsRaw', 'links', 'iframesSame', 'iframesCross', 'canvas', 'textLen']) {
+      merged.diag[k] += (info.diag && info.diag[k]) || 0;
+    }
+  }
+  merged.diag.framesChecked = framesChecked;
+  merged.diag.framesSkipped = framesSkipped;
+  return merged;
 }
 
 function classifyField(f) {

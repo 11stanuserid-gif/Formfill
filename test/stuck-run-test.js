@@ -17,6 +17,8 @@ delete process.env.BOT_TOKEN;
 process.env.CREATE_GOTO_TIMEOUT_MS = '4000';
 process.env.CREATE_SETTLE_MS = '800';
 process.env.CREATE_RETRY_DELAY_MS = '200';
+process.env.CREATE_FORM_WAIT_MS = '4000';
+process.env.CREATE_PROXY_ATTEMPTS = '2';
 process.env.CREATE_RECHECK_MS = '300';
 
 let pass = 0, fail = 0;
@@ -54,6 +56,7 @@ async function main() {
   const privacy = require('../src/privacy');
   db.getDb();
   config.set('BROWSER_MODE', 'local');
+  await require('./mock-proxy').startMockProxy(config);
   const { runCreate } = require('../src/create-engine');
 
   // Issue codes saaf hain, site details nahi.

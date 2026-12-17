@@ -49,7 +49,13 @@ const WAIT_MS = Math.min(15000, Math.max(SETTLE_MS, 2000));
 // raha ho tabhi bot check karke "raasta saaf nahi" bol deta tha.
 // Ab URL badalna band + loading text gayab + network shaant hone tak
 // wait, cap ke andar (default 45s). Beech me issue/screenshot nahi.
-const REDIRECT_WAIT_MS = Number(process.env.CREATE_REDIRECT_WAIT_MS) || 45000;
+const REDIRECT_WAIT_MS = Number(process.env.CREATE_REDIRECT_WAIT_MS) || 75000;
+// Form ka intezaar (scroll/lazy-load ke baad bhi): dheemi site par form
+// der se aata hai, beech me issue mat do.
+const FORM_WAIT_MS = Number(process.env.CREATE_FORM_WAIT_MS) || 20000;
+// Har route par kitni koshish, har koshish NAYA proxy session (naya IP)
+// — Form Fill ki tarah. Ek IP par atke mat raho.
+const PROXY_ATTEMPTS = Math.max(1, Number(process.env.CREATE_PROXY_ATTEMPTS) || 3);
 const LOADING_RE = /redirecting|please wait|just a moment|checking your browser|verifying you|one moment|taking you|wait a moment|loading\.\.\.|page is loading/i;
 
 async function pageState(page) {
@@ -113,185 +119,251 @@ async function waitRedirectSettle(page, progress) {
   return false;
 }
 
-async function waitSettled(page, capMs = 6000) {
-  await page.waitForFunction(() => {
-    const vis = (e) => e.offsetParent !== null || e.getClientRects().length;
-    const fields = document.querySelectorAll('input,select,textarea');
-    if ([...fields].some(vis)) return true;
-    const btns = document.querySelectorAll('button,a,[role="button"]');
-    return [...btns].some((e) => vis(e) && (e.innerText || '').trim().length > 1);
-  }, null, { timeout: capMs }).catch(() => {});
-  await page.waitForTimeout(120);
+const ACTION_BTN_RE = /sign ?up|register|create( new)? account|join|get started|continue|next|verify|submit|start|log ?in|proceed|apply|enter/i;
+// Page kaam ka hai ya nahi: form, action button, challenge ya captcha.
+// Sirf nav link (About/Help) kaam ka nahi — naya proxy try hoga.
+function usableInfo(info) {
+  if (!info) return false;
+  if (info.fields && info.fields.length) return true;
+  const ch = info.challenge || {};
+  if (ch.grid || ch.accountsList || ch.blocked || ch.checkpoint ||
+      ch.verifyHuman || ch.videoVerification) return true;
+  if (info.captcha && info.captcha.sitekey) return true;
+  return (info.buttons || []).some((b) => ACTION_BTN_RE.test(b.text));
 }
 
-// Page par kuch kaam ka dikha ya nahi — form/button/body text.
-// Site ka text kabhi log/message me nahi jata, sirf ginti dekhi jati hai.
-async function pageContent(page) {
-  return page.evaluate(() => {
-    const vis = (e) => e.offsetParent !== null || e.getClientRects().length;
-    const fields = [...document.querySelectorAll('input,select,textarea')].filter(vis).length;
-    const buttons = [...document.querySelectorAll('button,a,[role="button"]')]
-      .filter((e) => vis(e) && (e.innerText || '').trim().length > 1).length;
-    const text = (document.body && document.body.innerText || '').trim();
-    // Checking wala page (browser check / intezaar) — sirf boolean
-    // bahar jata hai, site ka text kabhi log/message me nahi.
-    const checking = /checking your browser|just a moment|please wait|verifying|security check|ddos|attention required/i.test(text);
-    return { fields, buttons, textLen: text.length, checking };
-  }).catch(() => ({ fields: 0, buttons: 0, textLen: 0, checking: false }));
+async function waitSettled(page, capMs = 6000) {
+  const deadline = Date.now() + capMs;
+  let info = await safeInspect(page).catch(() => null);
+  while (!usableInfo(info) && Date.now() < deadline) {
+    await page.waitForTimeout(400).catch(() => {});
+    info = await safeInspect(page).catch(() => info);
+  }
+  return info;
 }
+
+// Masked diagnostics: sirf ginti log hoti hai — site naam/URL/text/
+// button text/IP kabhi nahi. Agli baar bina site dekhe wajah pata chale.
+function logDiag(routeId, attempt, status, info, page, initialUrl) {
+  const d = (info && info.diag) || {};
+  let urlChanged = 0;
+  try { urlChanged = initialUrl && page.url() !== initialUrl ? 1 : 0; } catch (_) {}
+  console.log(
+    `[create] diag route=${routeId || '-'} try=${attempt || 0} status=${status || 0} ` +
+    `elements=${d.elements || 0} inputs=${d.inputs || 0} fields=${(info && info.fields.length) || 0} ` +
+    `buttons=${(info && info.buttons.length) || 0} links=${d.links || 0} ` +
+    `iframes=${(d.iframesSame || 0) + (d.iframesCross || 0)}(same=${d.iframesSame || 0},cross=${d.iframesCross || 0}) ` +
+    `frames=${d.framesChecked || 0}/${d.frames || 0} canvas=${d.canvas || 0} ` +
+    `textLen=${d.textLen || 0} urlChanged=${urlChanged} jsErr=${(page && page.__jsErrors) || 0}`);
+}
+
 
 function setupPage(page) {
-  page.on('pageerror', (e) => console.log(`[create] page JS error: ${privacy.issueMessage(e && e.message, 'PAGE-500')}`));
+  page.__jsErrors = 0;
+  page.on('pageerror', (e) => {
+    page.__jsErrors++;
+    console.log(`[create] page JS error: ${privacy.issueMessage(e && e.message, 'PAGE-500')}`);
+  });
   page.setDefaultTimeout(15000);
   page.setDefaultNavigationTimeout(GOTO_TIMEOUT_MS);
   return page;
 }
 
-// Ek koshish: commit par ruko (poori site load hone ka intezaar nahi),
-// phir form/button dikhne tak samajhdari se intezaar karo. Site roke,
-// khali page de ya link galat ho to alag issue-code wala error do —
-// wajah samajh aaye, lekin site naam/URL/text kabhi bahar na jaye.
-async function loadOnce(page, url, progress) {
-  const response = await page.goto(url, { waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS });
-  const status = response ? response.status() : 0;
-  // Redirect chain chal rahi ho to beech me fail/check mat karo.
-  if (status < 400) await waitRedirectSettle(page, progress);
-  // Pehle chhota intezaar: form aa gaya to turant aage. Kuch na aaye
-  // aur text ho (dheemi site) to lamba intezaar; bilkul khali ho to
-  // ek aur mauka de kar blank maan lo, 30-30 second mat atko.
-  await waitSettled(page, Math.min(SETTLE_MS, status >= 400 ? 5000 : 10000));
-  let content = await pageContent(page);
-  if (!content.fields && !content.buttons && status < 400) {
-    await waitSettled(page, content.textLen >= 3 ? SETTLE_MS : Math.min(SETTLE_MS, 10000));
-    content = await pageContent(page);
+// Page taiyaar karo: redirect settle, popup/consent band, scroll karke
+// neeche ka lazy form, phir form ka intezaar. Kaam ka page mile to info,
+// na mile to bhi aakhri info (diagnostics ke liye).
+async function scrollPage(page) {
+  for (const frame of page.frames()) {
+    await frame.evaluate(async () => {
+      const sleepIn = (ms) => new Promise((r) => setTimeout(r, ms));
+      const h = Math.max(document.body ? document.body.scrollHeight : 0,
+        document.documentElement ? document.documentElement.scrollHeight : 0);
+      const step = Math.max(300, window.innerHeight * 0.9);
+      for (let y = 0; y < h && y < step * 10; y += step) {
+        window.scrollTo(0, y);
+        await sleepIn(300);
+      }
+      window.scrollTo(0, document.body ? document.body.scrollHeight : 0);
+      await sleepIn(400);
+      window.scrollTo(0, 0);
+    }).catch(() => {});
   }
-  // Checking wala page (browser check) aaya ho to turant fail mat karo:
-  // ruk kar form ka intezaar karo, beech me page khud aage badh sakta
-  // hai (redirect/refresh). Form aa jaye to aage, na aaye to ek reload
-  // de kar phir intezaar — checking aksar dusri baar me khul jata hai.
-  if (!content.fields && content.checking && status < 400) {
-    await waitSettled(page, SETTLE_MS);
-    content = await pageContent(page);
-    if (!content.fields && !content.buttons) {
-      await page.reload({ waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS }).catch(() => {});
-      await waitSettled(page, SETTLE_MS);
-      content = await pageContent(page);
-    }
-  }
-  if (content.fields || content.buttons) return;
-  if (status === 403) throw new Error('site-blocked-403');
-  if (status === 429) throw new Error('security block 429');
-  if (status === 404) throw new Error('link-not-found-404');
-  if (status >= 500) throw new Error('page load server error');
-  if (content.textLen < 3) throw new Error('blank-page');
-  // Text hai par form/button nahi — challenge/accounts/general wala
-  // hissa aage inspect karke sambhalega, yahan fail mat karo.
+  await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
 }
 
-// Page load ke raste (2026-12-17, PAGE-408 dobara): kuch site server
-// IP se khulti hi nahi, phone par khul jati hai. Isliye ek ke baad ek:
-//   direct-desktop -> proxy-desktop -> proxy-mobile -> direct-mobile
-// (proxy = Arkose Telangana/AP rasta, mobile = phone wali pehchan).
-// Jo rasta kaam kare wo site ke saath encrypted save ho jata hai, agli
-// baar bot seedha wahi pehle try karta hai. Har raste ka natija sirf
-// route naam + issue code me log hota hai, site details kahin nahi.
+async function preparePage(page, progress) {
+  await waitRedirectSettle(page, progress);
+  await dismissPopups(page);
+  // Bilkul khali page (kuch element hi nahi) par lamba intezaar bekaar
+  // hai — chhota mauka de kar wapas, caller reload/naya proxy karega.
+  const first = await safeInspect(page).catch(() => null);
+  if (first && !usableInfo(first)) {
+    const d = first.diag || {};
+    if ((d.elements || 0) <= 5 && (d.textLen || 0) < 3 && !d.canvas &&
+        !(d.iframesSame + d.iframesCross)) {
+      await page.waitForTimeout(1500).catch(() => {});
+      const again = await safeInspect(page).catch(() => first);
+      if (!usableInfo(again)) return again;
+      return again;
+    }
+  }
+  let info = await waitSettled(page, Math.min(FORM_WAIT_MS, 6000));
+  if (usableInfo(info)) return info;
+  // Neeche scroll par lazy form aata ho to wo bhi pakdo.
+  await scrollPage(page);
+  await dismissPopups(page);
+  info = await waitSettled(page, FORM_WAIT_MS);
+  if (usableInfo(info)) return info;
+  await dismissPopups(page);
+  return safeInspect(page).catch(() => info);
+}
+
+// Ek koshish (hamesha proxy se): commit par ruko, page taiyaar karo,
+// form na mile to ek reload (JS fail/blank ki dawa) de kar phir taiyaar
+// karo. Phir bhi na mile to issue-code wala error — caller naya proxy
+// lekar phir try karega. Site naam/URL/text kabhi bahar nahi.
+async function loadOnce(page, url, progress, routeId, attempt) {
+  const response = await page.goto(url, { waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS });
+  const status = response ? response.status() : 0;
+  // Block/link-galti wale status par lamba intezaar nahi: form dikhe to
+  // aage, warna turant naya proxy. (5xx par checking page ho sakta hai,
+  // wahan poora prepare chalega.)
+  if (status === 403 || status === 404 || status === 429) {
+    await dismissPopups(page);
+    const info = await waitSettled(page, 3000);
+    logDiag(routeId, attempt, status, info, page, url);
+    if (usableInfo(info)) return { status, info };
+    const err = new Error(status === 403 ? 'site-blocked-403'
+      : status === 429 ? 'security block 429' : 'link-not-found-404');
+    err.diag = (info && info.diag) || {};
+    err.status = status;
+    err.info = info;
+    throw err;
+  }
+  let info = await preparePage(page, progress);
+  if (!usableInfo(info) && status < 400) {
+    // JS band/fail ya checking page: ek reload aksar khol deta hai.
+    await page.reload({ waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS }).catch(() => {});
+    info = await preparePage(page, progress);
+  }
+  logDiag(routeId, attempt, status, info, page, url);
+  if (usableInfo(info)) return { status, info };
+  const d = (info && info.diag) || {};
+  let err;
+  if (status === 403) err = new Error('site-blocked-403');
+  else if (status === 429) err = new Error('security block 429');
+  else if (status === 404) err = new Error('link-not-found-404');
+  else if (status >= 500) err = new Error('page load server error');
+  else if ((d.textLen || 0) < 3 && !d.canvas && !(d.iframesSame + d.iframesCross)) {
+    err = new Error('blank-page');
+  } else err = new Error('form nahi mila (empty-fields)');
+  err.diag = d;
+  err.status = status;
+  err.info = info;
+  throw err;
+}
+
+// Page kholne ka niyam (Arbaz, 2026-12-17): DIRECT (server ke apne IP
+// se) kabhi nahi — "Normal mat open karwao". Sirf proxy, Form Fill ki
+// tarah har koshish NAYA proxy session (naya IP):
+//   proxy-desktop (naye IP se PROXY_ATTEMPTS koshish)
+//   -> proxy-mobile (phone pehchan, phir naye IP se koshish)
+// Jo route form dikhaye wahi site ke saath encrypted save hota hai;
+// agli baar wahi route pehle, lekin IP phir bhi naya, aur fail ho to
+// agle naye IP par badh jata hai. Proxy set na ho to direct kholne ke
+// bajaye saaf PROXY-503 issue. Log me sirf route naam + koshish ginti,
+// proxy IP/details kabhi nahi.
 const ROUTES = [
-  { id: 'direct-desktop', via: 'direct', ua: 'desktop', label: 'direct' },
   { id: 'proxy-desktop', via: 'proxy', ua: 'desktop', label: 'proxy' },
   { id: 'proxy-mobile', via: 'proxy', ua: 'mobile', label: 'proxy + mobile pehchan' },
-  { id: 'direct-mobile', via: 'direct', ua: 'mobile', label: 'direct + mobile pehchan' },
 ];
 const routeById = (id) => ROUTES.find((r) => r.id === id) || null;
 
 function routeOrder(savedRouteId) {
-  const saved = routeById(savedRouteId);
+  const saved = routeById(savedRouteId); // purana direct route ignore
   if (!saved) return [...ROUTES];
   return [saved, ...ROUTES.filter((r) => r.id !== saved.id)];
 }
 
-// Pehli load (freshContext): raste ek-ek karke try karo. Timeout/network
-// par fail ho to ek dusra round bhi (dheemi site kabhi dusri baar khul
-// jati hai); block/khali/link galat par round dobara nahi — wajah pakki
-// hai, sirf rasta badalna kaam karega. Beech wali reload (cooldown ke
-// baad) par wahi context/route rakho taaki session/cookies na tootein.
-async function navigate(context, page, rawUrl, { freshContext = false, savedRoute = null, onRoute = null, tried = null, progress = null } = {}) {
+async function navigate(context, page, rawUrl, { freshContext = false, savedRoute = null, tried = null, progress = null, onAttempt = null, onDiag = null } = {}) {
   const url = normalizeUrl(rawUrl);
-  if (!freshContext && context) {
-    // Wahi context, wahi rasta — sirf page dobara kholo (3 koshish).
-    let lastErr;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        if (attempt > 1) {
-          await sleep(RETRY_DELAY_MS * attempt);
-          if (page) await page.close().catch(() => {});
-          page = null;
-        }
-        if (!page) page = setupPage(await context.newPage());
-        await loadOnce(page, url, progress);
-        return { context, page, route: null };
-      } catch (e) {
-        lastErr = e;
-        if (page) {
-          const content = await pageContent(page);
-          if (content.fields || content.buttons) return { context, page, route: null };
-        }
-        console.log(`[create] navigation fail (try ${attempt}/3): ${privacy.issueMessage(e && e.message, 'PAGE-408')}`);
-      }
-    }
-    if (page) await page.close().catch(() => {});
-    if (context) await context.close().catch(() => {});
-    const err = lastErr || new Error('page load nahi hua');
+  if (!createProxy.proxyConfig().configured) {
+    const err = new Error('proxy-not-set');
     err.pageClosed = true;
     throw err;
   }
-
-  const proxyReady = createProxy.proxyConfig().configured;
+  if (!freshContext && context) {
+    // Beech-run reload (cooldown ke baad) bhi naya proxy lekar hoga —
+    // purana context/IP band karo, fresh koshish chalao.
+    if (page) await page.close().catch(() => {});
+    await context.close().catch(() => {});
+  }
   const order = routeOrder(savedRoute);
   let lastErr = null;
-  for (let round = 1; round <= 2; round++) {
-    for (const route of order) {
-      if (route.via === 'proxy' && !proxyReady) {
-        if (round === 1 && tried && !tried.includes(`${route.label} (skip — proxy key set nahi)`)) {
-          tried.push(`${route.label} (skip — proxy key set nahi)`);
-        }
-        continue;
-      }
+  let attemptTotal = 0;
+  // Sirf nav-link wala page mila ho to use sambhal kar rakho: saari
+  // koshish ke baad bhi form na mile to admin ko wahi options milenge.
+  let candidate = null;
+  for (const route of order) {
+    for (let attempt = 1; attempt <= PROXY_ATTEMPTS; attempt++) {
+      attemptTotal++;
       if (tried && !tried.includes(route.label)) tried.push(route.label);
-      if (onRoute) {
-        try { await onRoute(route, round); } catch (_) {}
+      if (onAttempt) { try { onAttempt(attemptTotal, route); } catch (_) {} }
+      if (progress) {
+        try {
+          await progress(attemptTotal === 1
+            ? (route.ua === 'mobile'
+              ? '📱 Proxy + mobile pehchan se page khol raha hoon...'
+              : '🌐 Proxy se page khol raha hoon...')
+            : `🔀 Naya proxy lekar phir try kar raha hoon (koshish ${attemptTotal})...`);
+        } catch (_) {}
       }
       let ctx = null;
       let pg = null;
       try {
-        ctx = await newCreateContext(route);
+        ctx = await newCreateContext(route); // har koshish naya proxy session
         pg = setupPage(await ctx.newPage());
-        await loadOnce(pg, url, progress);
-        console.log(`[create] route ${route.id} kaam kar gaya`);
-        return { context: ctx, page: pg, route: route.id };
+        const { info } = await loadOnce(pg, url, progress, route.id, attemptTotal);
+        if (onDiag && info && info.diag) { try { onDiag(info.diag); } catch (_) {} }
+        console.log(`[create] route ${route.id} kaam kar gaya (koshish ${attemptTotal})`);
+        if (candidate) {
+          await candidate.page.close().catch(() => {});
+          await candidate.context.close().catch(() => {});
+        }
+        return { context: ctx, page: pg, route: route.id, attempts: attemptTotal };
       } catch (e) {
         lastErr = e;
-        // Goto timeout hua lekin form asal me aa gaya ho to aage badho.
-        if (pg) {
-          const content = await pageContent(pg);
-          if (content.fields || content.buttons) {
-            console.log(`[create] route ${route.id} kaam kar gaya (form der se aaya)`);
-            return { context: ctx, page: pg, route: route.id };
-          }
+        if (onDiag && e && e.diag) { try { onDiag(e.diag); } catch (_) {} }
+        console.log(`[create] route ${route.id} koshish ${attemptTotal} fail: ${privacy.issueMessage(e && e.message, 'PAGE-408')}`);
+        if (e && e.chromium) {
+          if (pg) await pg.close().catch(() => {});
+          if (ctx) await ctx.close().catch(() => {});
+          e.pageClosed = true;
+          throw e;
         }
-        console.log(`[create] route ${route.id} fail: ${privacy.issueMessage(e && e.message, 'PAGE-408')}`);
-        if (pg) await pg.close().catch(() => {});
-        if (ctx) await ctx.close().catch(() => {});
-        // Browser hi band/missing ho to raste badalne se kuch nahi hoga.
-        if (e && e.chromium) { e.pageClosed = true; throw e; }
+        const onlyLinks = e && e.info && (e.info.buttons || []).length > 0 &&
+          !(e.info.fields || []).length;
+        if (onlyLinks && pg && ctx) {
+          if (candidate) {
+            await candidate.page.close().catch(() => {});
+            await candidate.context.close().catch(() => {});
+          }
+          candidate = { context: ctx, page: pg, route: route.id };
+        } else {
+          if (pg) await pg.close().catch(() => {});
+          if (ctx) await ctx.close().catch(() => {});
+        }
       }
       await sleep(RETRY_DELAY_MS);
     }
-    // Dusra round sirf timeout/network par — block/khali/link par nahi.
-    const code = privacy.issueFor(lastErr && lastErr.message, 'PAGE-408').code;
-    if (code !== 'PAGE-408') break;
+  }
+  if (candidate) {
+    console.log(`[create] form nahi mila, nav-link wala page admin options ke liye rakha (koshish ${attemptTotal})`);
+    return { ...candidate, attempts: attemptTotal };
   }
   const err = lastErr || new Error('page load nahi hua');
   err.pageClosed = true;
+  err.attempts = attemptTotal;
   throw err;
 }
 
@@ -337,7 +409,9 @@ async function clickBtn(page, btn) {
 async function dismissPopups(page) {
   let closed = 0;
   for (let i = 0; i < 3; i++) {
-    const did = await page.evaluate(() => {
+    let did = false;
+    for (const frame of page.frames()) {
+      did = await frame.evaluate(() => {
       const visible = (el) => {
         const st = getComputedStyle(el);
         const r = el.getBoundingClientRect();
@@ -351,22 +425,33 @@ async function dismissPopups(page) {
           el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
         if (!text || text.length > 40) continue;
         const near = `${el.className || ''} ${el.id || ''} ` +
-          `${(el.closest('[class*=cookie i], [class*=consent i], [class*=popup i], [class*=modal i], [class*=banner i], [id*=cookie i], [id*=popup i], [id*=modal i]') || {}).className || ''}`;
+          `${(el.closest('[class*=cookie i], [class*=consent i], [class*=popup i], [class*=modal i], [class*=banner i], [class*=gate i], [class*=age i], [id*=cookie i], [id*=popup i], [id*=modal i], [id*=gate i]') || {}).className || ''}`;
         const isClose = /^[×✕✖x]$/i.test(text) ||
           /^(close|dismiss|band karo|band karein|got it|samajh gaya|okay|ok)$/i.test(text) ||
           /close|dismiss/i.test(el.getAttribute('aria-label') || '');
         const isCookieAccept = /cookie|consent/i.test(near) &&
           /accept|allow|agree|ok|got it|haan/i.test(text);
         const isPopupClose = /popup|modal|banner/i.test(near) && isClose;
-        if (isClose || isCookieAccept || isPopupClose) {
+        // Age/consent gate ke bade clickable: "I am 18+", "Enter site",
+        // "Agree and continue" — form ke peeche yahi atka hota hai.
+        const r = el.getBoundingClientRect();
+        const big = r.height >= 36 && r.width >= 110;
+        const isAgeGate = big &&
+          /^(i am|i'm|yes,? i am)\s*(18\+?|over 18|above 18)/i.test(text) ||
+          /^(enter( the)? (site|website)|continue to (site|website))$/i.test(text);
+        const isConsentGate = /consent|gate|age|verify/i.test(near) &&
+          /agree|accept|continue|enter|yes|haan/i.test(text);
+        if (isClose || isCookieAccept || isPopupClose || isAgeGate || isConsentGate) {
           // Form ke andar ka "OK/Close" submit ho sakta hai — use mat dabao.
-          if (el.closest('form') && !/cookie|consent|popup|modal/i.test(near)) continue;
+          if (el.closest('form') && !/cookie|consent|popup|modal|gate|age/i.test(near)) continue;
           el.click();
           return true;
         }
       }
       return false;
-    }).catch(() => false);
+      }).catch(() => false);
+      if (did) break;
+    }
     if (!did) break;
     closed++;
     await page.waitForTimeout(450);
@@ -455,8 +540,12 @@ async function newCreateContext(route) {
   // Bhari media/font load mat karo — dheemi site par form jaldi aaye.
   // Photo/script nahi roke: grid screenshot aur page ka kaam unse hai.
   // Proxy route par baaki har request Arkose proxy se jayegi.
-  const proxySession = route && route.via === 'proxy'
-    ? createProxy.createProxySession() : null;
+  // Proxy-only niyam: bina proxy session ke context banta hi nahi,
+  // taaki koi request server ke apne IP se direct na ja sake.
+  if (!route || route.via !== 'proxy' || !createProxy.proxyConfig().configured) {
+    throw new Error('proxy-not-set');
+  }
+  const proxySession = createProxy.createProxySession();
   await context.route('**/*', async (r) => {
     const type = r.request().resourceType();
     if (type === 'media' || type === 'font') return r.abort().catch(() => {});
@@ -575,10 +664,22 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
   // encrypted save karega, setup fail par admin ko batayega.
   let usedRoute = null;
   const routesTried = [];
+  let attemptCount = 0;
+  let lastDiag = null;
+  // FORM-404 ki masked wajah line: sirf koshish + ginti, site details nahi.
+  const form404Summary = () => {
+    const d = lastDiag || {};
+    const counts = lastDiag
+      ? ` (inputs=${d.inputs || 0}, buttons=${d.buttonsRaw || 0}, iframe=${(d.iframesSame || 0) + (d.iframesCross || 0)}, canvas=${d.canvas || 0})`
+      : '';
+    return `${privacy.issueMessage('form nahi mila (empty-fields)')}\n` +
+      `Page khula lekin form nahi mila — ${attemptCount || 1} koshish, har baar naya proxy try kiya.${counts}`;
+  };
   const finish = (obj) => ({
     ...obj,
     route: usedRoute,
     routesTried: [...routesTried],
+    attempts: attemptCount,
     summary: obj.summary
       ? privacy.scrubSensitive(obj.summary, sensitiveValues)
       : obj.summary,
@@ -873,12 +974,8 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       freshContext: true, progress,
       savedRoute: site.route || (site.flow && site.flow.route) || null,
       tried: routesTried,
-      onRoute: async (route, round) => {
-        if (route.id === 'direct-desktop' && round === 1) return; // pehla aam rasta, shor nahi
-        await progress(route.via === 'proxy'
-          ? `🔀 Page direct nahi khula — proxy raste se khol raha hoon${route.ua === 'mobile' ? ' (mobile pehchan ke saath)' : ''}...`
-          : `📱 Page abhi nahi khula — mobile pehchan se khol raha hoon...`);
-      },
+      onAttempt: (n) => { attemptCount = n; },
+      onDiag: (d) => { lastDiag = d; },
     });
     context = nav.context; page = nav.page; usedRoute = nav.route;
 
@@ -946,6 +1043,10 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       }
       // Log me site URL/naam kabhi nahi (privacy encryption).
       console.log(`[create] step ${step}: fields=[${fields.map((f) => f.kind).join(',')}] captcha=${(info.captcha && info.captcha.kind) || 'none'}`);
+      if (info.diag) lastDiag = info.diag;
+      if (!fields.length && !(info.buttons || []).length) {
+        logDiag(usedRoute, attemptCount, 0, info, page, null);
+      }
 
       const record = { fields: [], button: null, captcha: info.captcha ? info.captcha.kind : null, grid: false };
       const finishStep = () => { if (setup) steps.push(record); recIdx++; };
@@ -957,7 +1058,13 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           cooldownWaited = true;
           await progress(`⏳ Site ne security block lagaya hai (${mins} minute). Wait karke dobara try karunga, run band mat karo...`);
           await page.waitForTimeout((mins * 60 + 15) * 1000);
-          ({ context, page } = await navigate(context, page, site.url, { progress }));
+          const reNav = await navigate(context, page, site.url, {
+            progress, savedRoute: usedRoute,
+            onAttempt: (n) => { attemptCount += n; },
+            onDiag: (d) => { lastDiag = d; },
+          });
+          context = reNav.context; page = reNav.page;
+          if (reNav.route) usedRoute = reNav.route;
           continue;
         }
         const shot = await shotOf(page);
@@ -986,7 +1093,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         console.log('[create] empty-fields streak — FORM-404 par ruk raha hoon');
         const shot = await shotOf(page);
         return finish({ ok: false, screenshot: shot, steps, account,
-          summary: privacy.issueMessage('form nahi mila (empty-fields)') });
+          summary: form404Summary() });
       }
       if (!fields.length) {
         if (/thank|success|congrat|account created|welcome to/i.test(info.bodyText)) {
@@ -1089,7 +1196,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           console.log('[create] replay me raasta saaf nahi — FORM-404 par ruk raha hoon');
           const shot = await shotOf(page);
           return finish({ ok: false, screenshot: shot, steps, account,
-            summary: privacy.issueMessage('form nahi mila (empty-fields)') });
+            summary: form404Summary() });
         }
         if (generalAsks < 3) {
           generalAsks++;
@@ -1122,17 +1229,18 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
             // Wahi haal baar-baar: wahi message phir mat bhejo, saaf
             // code ke saath ruk jao (loop/lock nahi phansega).
             return finish({ ok: false, screenshot: shot, steps, account,
-              summary: privacy.issueMessage('form nahi mila (empty-fields)') });
+              summary: form404Summary() });
           }
           const answer = await askWrap(
             `${setup ? '🛠 Setup: ' : ''}🤔 Page par aage ka raasta saaf nahi hai (screenshot dekho):\n` +
             (btnList ? `Kaunsa button dabaaun? Number ya naam bhejo:\n${btnList}\n`
-                     : `Page par koi button/form nahi dikha (code: FORM-404).\n`) +
+                     : `Page par koi button/form nahi dikha (code: FORM-404).\n` +
+                       `Page khula lekin form nahi mila — ${attemptCount || 1} koshish, har baar naya proxy try kiya.\n`) +
             `"dobara" bhejo to page phir se check karunga, ya "rukna" bhejo to yahin band kar dunga.`,
             { kind: 'general', buttons: info.buttons.map((b) => b.text) }, { image: shot });
           if (/^rukna|band karo|stop$/i.test(String(answer || '').trim())) {
             return finish({ ok: false, screenshot: shot, steps, account,
-              summary: privacy.issueMessage('form nahi mila (empty-fields)') });
+              summary: form404Summary() });
           }
           if (!answer) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
           const num = parseInt(String(answer).trim(), 10);
@@ -1254,7 +1362,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           console.log('[create] replay me raasta saaf nahi — FORM-404 par ruk raha hoon');
           const shot = await shotOf(page);
           return finish({ ok: false, screenshot: shot, steps, account,
-            summary: privacy.issueMessage('form nahi mila (empty-fields)') });
+            summary: form404Summary() });
         }
         if (generalAsks < 3) {
           generalAsks++;
@@ -1330,12 +1438,16 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
     const shot = await shotOf(page);
     return finish({ ok: false, screenshot: shot, steps, account, summary: privacy.issueMessage('bahut steps ho gaye', 'PAGE-404') });
   } catch (e) {
+    if (e && e.attempts) attemptCount = Math.max(attemptCount, e.attempts);
+    if (e && e.diag) lastDiag = e.diag;
     console.log(`[create] run fail: ${privacy.issueMessage(e && e.message)}`);
     const shot = page ? await shotOf(page) : null;
     return finish({
       ok: false, screenshot: shot, steps, account,
       retryable: e.chromium || manual ? false : !askedAny,
-      summary: privacy.issueMessage(e && e.message, e.chromium ? 'BRW-503' : 'GEN-500'),
+      summary: /form nahi mila|empty-fields/.test(String(e && e.message))
+        ? form404Summary()
+        : privacy.issueMessage(e && e.message, e.chromium ? 'BRW-503' : 'GEN-500'),
       error: privacy.issueMessage(e && e.message),
     });
   } finally {

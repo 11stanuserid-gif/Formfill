@@ -17,6 +17,8 @@ delete process.env.BOT_TOKEN;
 process.env.CREATE_GOTO_TIMEOUT_MS = '4000';
 process.env.CREATE_SETTLE_MS = '800';
 process.env.CREATE_RETRY_DELAY_MS = '200';
+process.env.CREATE_FORM_WAIT_MS = '2500';
+process.env.CREATE_PROXY_ATTEMPTS = '2';
 process.env.CREATE_RECHECK_MS = '2500';
 process.env.CREATE_REDIRECT_WAIT_MS = '12000';
 
@@ -125,6 +127,7 @@ async function main() {
   const config = require('../src/config');
   db.getDb();
   config.set('BROWSER_MODE', 'local');
+  await require('./mock-proxy').startMockProxy(config);
   const { runCreate } = require('../src/create-engine');
 
   const logs = [];
@@ -195,12 +198,12 @@ async function main() {
   });
   check('dheere load par setup khud pura hua', slow.ok === true, slow.summary);
   check('admin ko "dobara" nahi likhna pada', generalAsks === 0, `generalAsks=${generalAsks}`);
-  check('bot ne khud phir check kiya (progress me dikha)',
-    progressTexts.some((t) => /khud phir check|redirect\/load ho raha/.test(t)), progressTexts.join(' | '));
+  check('bot ne khud wait karke form pakda (progress me dikha)',
+    progressTexts.some((t) => /proxy se page khol|redirect\/load ho raha/.test(t)), progressTexts.join(' | '));
 
-  // 4) Kuch na mile: 2 auto-recheck ke baad hi poochhe, "dobara" chale.
+  // 4) Kuch na mile: naya proxy badal-badal kar try, phir FORM-404
+  // masked wajah ke saath. Admin ko "dobara" nahi likhna padta.
   let neverAsks = 0;
-  const neverPrompts = [];
   const neverProgress = [];
   const never = await runCreate({
     site: { id: 4, name: 'TestSite', url: `${base}/never`, flow: null },
@@ -208,24 +211,20 @@ async function main() {
     progress: async (t) => { neverProgress.push(t); },
     askButton: async (buttons) => buttons[0] || null,
     ask: async (prompt, field) => {
-      if (field.kind === 'general') {
-        neverAsks++; neverPrompts.push(prompt);
-        return 'dobara';
-      }
+      if (field.kind === 'general') neverAsks++;
       return 'test';
     },
   });
   check('khali raaste par setup fail saaf code ke saath', never.ok === false, never.summary);
-  check('poochhne se pehle 2 auto-recheck hue',
-    neverProgress.filter((t) => /khud phir check/.test(t)).length >= 2,
+  check('admin ko "dobara" nahi likhna pada', neverAsks === 0, `neverAsks=${neverAsks}`);
+  check('naya proxy badal kar koshish hui (progress me dikha)',
+    neverProgress.filter((t) => /Naya proxy lekar phir try/.test(t)).length >= 2,
     neverProgress.join(' | '));
-  check('"dobara" wala purana rasta chala', neverAsks >= 1, `neverAsks=${neverAsks}`);
-  check('wahi stuck message baar-baar nahi gaya (max 2)',
-    neverAsks <= 2, `neverAsks=${neverAsks}`);
-  check('stuck prompt me rukna option + FORM-404 code hai',
-    neverPrompts.length > 0 && /rukna/.test(neverPrompts[0]) && /FORM-404/.test(neverPrompts[0]),
-    neverPrompts[0] || '');
+  check('kul 4 koshish hui (2 route x 2 naye proxy)', never.attempts === 4,
+    `attempts=${never.attempts}`);
   check('aakhir me FORM-404 summary aaya', /FORM-404/.test(never.summary), never.summary);
+  check('summary me masked wajah line hai (koshish + naya proxy)',
+    /form nahi mila — 4 koshish, har baar naya proxy/.test(never.summary), never.summary);
 
   // 5) Redirect chain: "Redirecting" ke beech issue na de, wait karke form pakde.
   let redirGeneral = 0;
