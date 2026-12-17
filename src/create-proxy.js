@@ -305,11 +305,14 @@ function createProxySession(profile, kind) {
       headers['sec-fetch-site'] = sameSite;
       if (rtype === 'document') headers['sec-fetch-user'] = '?1';
     }
-    const reqTimeoutMs = rtype === 'document' ? 50000
+    // Per-request timeout 30s pakka (Arbaz 2026-12-17): koi koshish
+    // 50s atki na rahe. Server bhi timeout:30 par apna fallback
+    // (US 2 attempt -> Telangana) isi hadd ke andar chalata hai.
+    const reqTimeoutMs = rtype === 'document' ? 30000
       : ['script', 'stylesheet'].includes(rtype) ? 25000 : 20000;
     const payload = {
       url, method: req.method(), headers,
-      session: sessionId, timeout: Math.ceil(reqTimeoutMs / 1000),
+      session: sessionId, timeout: 30,
     };
     if (cfg.kind === 'us') {
       // US-only key: pehli request par rotate=true = naya US IP, phir
@@ -317,6 +320,11 @@ function createProxySession(profile, kind) {
       // = naya IP. Har request rotate karne se IP badalta rahega, isliye
       // sirf pehli baar.
       payload.country = 'US';
+      // Server-side fallback (Arbaz 2026-12-17): pehle 2 attempt US
+      // lines, dono fail to baaki Telangana apne aap — ek hi request
+      // me, bot ko dusri request nahi bhejni padti.
+      payload.fallback_country = 'in';
+      payload.fallback_after = 2;
       if (firstRequest) payload.rotate = true;
     } else {
       // India/Telangana exit mango: timezone/locale/geolocation se mel
@@ -354,7 +362,7 @@ function createProxySession(profile, kind) {
             method: 'POST',
             headers: { 'X-API-Key': cfg.key, 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(reqTimeoutMs + 10000),
+            signal: AbortSignal.timeout(reqTimeoutMs + 5000),
           });
           const text = await res.text();
           if (!res.ok) return null;

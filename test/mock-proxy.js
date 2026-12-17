@@ -48,7 +48,8 @@ async function startMockProxy(config, opts = {}) {
       let payload = {};
       try { payload = JSON.parse(raw.toString('utf8') || '{}'); } catch (_) {}
       payloads.push({ url: payload.url, country: payload.country, state: payload.state,
-        rotate: payload.rotate, session: payload.session,
+        rotate: payload.rotate, session: payload.session, timeout: payload.timeout,
+        fallback_country: payload.fallback_country, fallback_after: payload.fallback_after,
         key: req.headers['x-api-key'] || '' });
       const sid = payload.session || '(no-session)';
       if (!sessionIdx.has(sid)) {

@@ -37,7 +37,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // badho (photo/script ke poora load hone ka intezaar nahi), 3 retry
 // har baar ruk kar aur naya page lekar. Test ke liye env se chhota
 // kiya ja sakta hai, production me default hi chalta hai.
-const GOTO_TIMEOUT_MS = Number(process.env.CREATE_GOTO_TIMEOUT_MS) || 60000;
+const GOTO_TIMEOUT_MS = Number(process.env.CREATE_GOTO_TIMEOUT_MS) || 40000;
 const SETTLE_MS = Number(process.env.CREATE_SETTLE_MS) || 30000;
 const RETRY_DELAY_MS = Number(process.env.CREATE_RETRY_DELAY_MS) || 600;
 // Page aadha load ho / form der se aaye to admin ko "dobara" likhne ki
@@ -58,7 +58,7 @@ const REDIRECT_ONLY_MS = Number(process.env.CREATE_REDIRECT_ONLY_MS) || 18000;
 const REDIRECT_ONLY_JSERR_MS = Number(process.env.CREATE_REDIRECT_ONLY_JSERR_MS) || 15000;
 // Kul navigate budget: saari koshish milakar itne se zyada latkao mat,
 // warna FORM-404 wajah ke saath jaldi do (7-8 minute nahi).
-const NAV_BUDGET_MS = Number(process.env.CREATE_NAV_BUDGET_MS) || 180000;
+const NAV_BUDGET_MS = Number(process.env.CREATE_NAV_BUDGET_MS) || 150000;
 // Form ka intezaar (scroll/lazy-load ke baad bhi): dheemi site par form
 // der se aata hai, beech me issue mat do.
 const FORM_WAIT_MS = Number(process.env.CREATE_FORM_WAIT_MS) || 20000;
@@ -374,9 +374,12 @@ async function loadOnce(page, url, progress, routeId, attempt, totalAttempts) {
 // ye route sirf Auto Create (setup/ek/bulk/manual/stock) ke hain.
 // US key set na ho to US route skip, purana Telangana kram chalta hai.
 const ROUTES = [
-  { id: 'us-desktop', via: 'proxy', kind: 'us', ua: 'desktop', label: 'US proxy', attempts: 3 },
-  { id: 'us-mobile', via: 'proxy', kind: 'us', ua: 'mobile', label: 'US proxy + mobile pehchan', attempts: 2 },
-  { id: 'proxy-desktop', via: 'proxy', kind: 'in', ua: 'desktop', label: 'proxy', attempts: 2 },
+  // Server fallback har US request me hai (2 US attempt -> Telangana),
+  // isliye bot ki apni koshish kam: kul 5, budget 150s — 201s wala
+  // chakkar dobara na ho.
+  { id: 'us-desktop', via: 'proxy', kind: 'us', ua: 'desktop', label: 'US proxy', attempts: 2 },
+  { id: 'us-mobile', via: 'proxy', kind: 'us', ua: 'mobile', label: 'US proxy + mobile pehchan', attempts: 1 },
+  { id: 'proxy-desktop', via: 'proxy', kind: 'in', ua: 'desktop', label: 'proxy', attempts: 1 },
   { id: 'proxy-mobile', via: 'proxy', kind: 'in', ua: 'mobile', label: 'proxy + mobile pehchan', attempts: 1 },
 ];
 const routeById = (id) => ROUTES.find((r) => r.id === id) || null;

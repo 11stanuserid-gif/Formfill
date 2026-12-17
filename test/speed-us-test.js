@@ -116,6 +116,8 @@ async function main() {
     !mockProxy.payloads.some((p) => p.country === 'IN'));
   check('rotate sirf pehli US request par',
     usPayloads[0].rotate === true && usPayloads.slice(1).every((p) => !p.rotate));
+  check('har US request me timeout:30 + server fallback (in, after 2)',
+    usPayloads.every((p) => p.timeout === 30 && p.fallback_country === 'in' && p.fallback_after === 2));
   check('ek run me ek hi US session (wahi IP)',
     new Set(usPayloads.map((p) => p.session)).size === 1);
   const urls = mockProxy.payloads.map((p) => p.url).join(' ');
