@@ -34,6 +34,7 @@ const createSites = require('../src/create-sites');
 const privacy = require('../src/privacy');
 const emailApi = require('../src/email-api');
 const { runCreate } = require('../src/create-engine');
+const { normalizeUrl, looksLikeUrl } = require('../src/create-url');
 
 const ASK_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_CREATE_RUNS = 3;
@@ -213,8 +214,18 @@ function setupCreate(bot, deps) {
             accountText(site, acc, 'admin'),
             mainMenuKeyboard());
         } else {
+          // Setup fail: flow aadha save kabhi nahi hota. Issue code ke
+          // hisaab se saaf batao kya karna hai — site naam/link kabhi nahi.
+          const code = (String(result.summary || '').match(/code: ([A-Z]+-\d{3})/) || [])[1] || '';
+          const hint = code === 'LINK-404' || code === 'LINK-495'
+            ? 'Link check karke sahi signup link ke saath dobara setup try karo.'
+            : code === 'BLOCK-403' || code === 'BLOCK-429'
+              ? 'Site ne bot ko roka hai — thodi der baad dobara setup try karo.'
+              : code === 'PAGE-408' || code === 'PAGE-204'
+                ? 'Site phone ke browser me khul rahi hai to thodi der baad dobara setup try karo; na khule to link check karo.'
+                : 'Dobara setup try karo.';
           await ctx.reply(
-            `${result.summary}\n\n⚠️ Setup pura nahi hua, flow save nahi kiya. Dobara setup try karo.`,
+            `${result.summary}\n\n⚠️ Setup pura nahi hua, flow save nahi kiya. ${hint}`,
             mainMenuKeyboard());
         }
         if (result.screenshot && !privacy.privacyOn()) {
@@ -1433,9 +1444,10 @@ function setupCreate(bot, deps) {
           return;
         }
         if (st.step === 'siteurl') {
-          if (!/^https?:\/\/.+/.test(text)) { await ctx.reply('Sahi link bhejo, https:// se shuru hona chahiye:'); return; }
+          // Chhoti galti (https:// bhoolna, space) bot khud theek karega.
+          if (!looksLikeUrl(text)) { await ctx.reply('Sahi link bhejo, jaise example.com/signup — https:// na ho to main jod dunga:'); return; }
           adminInput.delete(ctx.from.id);
-          const site = createSites.addSite({ name: st.name, url: text, createdBy: ctx.from.id });
+          const site = createSites.addSite({ name: st.name, url: normalizeUrl(text), createdBy: ctx.from.id });
           await ctx.reply(
             `✅ Site add ho gayi: ${dn(site, 'admin')} (details encrypted save hui hain)\n\n🛠 Ab setup shuru kar raha hoon — bot page dekh kar ek-ek cheez mangega, kaunsa button dabana hai tum chunna. Ye setup ek hi martaba hoga.`);
           await runAndReport(ctx, site, 'setup');

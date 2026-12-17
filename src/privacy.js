@@ -266,9 +266,13 @@ function issueFor(raw, fallbackCode) {
   if (/button nahi mila|submit button|button not found|no button/.test(t)) return pick('BTN-404', 'page par button nahi mila');
   if (/image challenge|grid|tile/.test(t)) return pick('GRID-422', 'image challenge pura nahi hua');
   if (/captcha|recaptcha|turnstile|hcaptcha|arkose/.test(t)) return pick('CAP-403', 'captcha solve nahi hua');
+  if (/site-blocked|bot-blocked|access denied|403 forbidden|http 403|status 403/.test(t)) return pick('BLOCK-403', 'site ne bot ko roka hai, thodi der baad dobara try karo');
   if (/security block|blocked|cooldown|too many|rate limit|429/.test(t)) return pick('BLOCK-429', 'site ne security block lagaya hai, thodi der baad try karo');
+  if (/blank-page|khali page|empty page|page khali/.test(t)) return pick('PAGE-204', 'page khali aaya, site ne kuch nahi bheja');
+  if (/link-not-found|enotfound|err_name_not_resolved|dns|http 404|status 404|name not resolved/.test(t)) return pick('LINK-404', 'link nahi mila, link check karke dobara bhejo');
+  if (/cert|ssl|tls|err_cert/.test(t)) return pick('LINK-495', 'site ke certificate me dikkat hai, link check karo');
   if (/otp|verification code|galat code|wrong code|code expire/.test(t)) return pick('OTP-401', 'OTP galat ya expire ho gaya');
-  if (/timeout|timed out|page.*load|navigation|net::|err_|connection|network|fetch failed|socket|econn|enotfound/.test(t)) return pick('PAGE-408', 'page load nahi hua');
+  if (/timeout|timed out|page.*load|navigation|net::|err_|connection|network|fetch failed|socket|econn/.test(t)) return pick('PAGE-408', 'page load nahi hua');
   if (/chromium|browser.*connect|browser.*launch|websocket|cdp/.test(t)) return pick('BRW-503', 'browser service se connect nahi hua');
   if (/cancel|rok diya|band kar diya|stopped/.test(t)) return pick('STOP-499', 'run rok diya gaya');
   if (/bahut steps|aage badhne ka raasta|page par.*nahi mila|not found|404/.test(t)) return pick('PAGE-404', 'page par aage ka raasta nahi mila');

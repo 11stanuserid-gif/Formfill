@@ -13,6 +13,7 @@
 const crypto = require('crypto');
 const db = require('./db');
 const privacy = require('./privacy');
+const { normalizeUrl } = require('./create-url');
 
 function ensureTables() {
   db.getDb().exec(`
@@ -232,7 +233,7 @@ function addSite({ name, url, createdBy }) {
   // bhi. Locked ho to encryptDetails saaf error dega — plain save
   // karne ka koi rasta nahi hai.
   const enc = privacy.encryptDetails({
-    name: String(name).trim(), url: String(url).trim(), flow: null,
+    name: String(name).trim(), url: normalizeUrl(url), flow: null,
   });
   const d = db.getDb();
   const r = d.prepare(

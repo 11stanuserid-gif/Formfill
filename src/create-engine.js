@@ -27,8 +27,18 @@ const { solveCaptcha, injectToken, startCaptchaPrefetch, isTokenFresh } = requir
 const { randomName, randomDob, formatDobForField, randomUsername, randomPassword } = require('./create-autofill');
 const emailApi = require('./email-api');
 const privacy = require('./privacy');
+const { normalizeUrl } = require('./create-url');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Page load majboot (2026-12-17, PAGE-408 fix): dheemi site par bot
+// jaldi haar na mane. Goto ka time 30s se 60s, form dikhte hi aage
+// badho (photo/script ke poora load hone ka intezaar nahi), 3 retry
+// har baar ruk kar aur naya page lekar. Test ke liye env se chhota
+// kiya ja sakta hai, production me default hi chalta hai.
+const GOTO_TIMEOUT_MS = Number(process.env.CREATE_GOTO_TIMEOUT_MS) || 60000;
+const SETTLE_MS = Number(process.env.CREATE_SETTLE_MS) || 30000;
+const RETRY_DELAY_MS = Number(process.env.CREATE_RETRY_DELAY_MS) || 2000;
 
 async function waitSettled(page, capMs = 6000) {
   await page.waitForFunction(() => {
@@ -41,20 +51,91 @@ async function waitSettled(page, capMs = 6000) {
   await page.waitForTimeout(120);
 }
 
-async function gotoWithRetry(page, url) {
+// Page par kuch kaam ka dikha ya nahi — form/button/body text.
+// Site ka text kabhi log/message me nahi jata, sirf ginti dekhi jati hai.
+async function pageContent(page) {
+  return page.evaluate(() => {
+    const vis = (e) => e.offsetParent !== null || e.getClientRects().length;
+    const fields = [...document.querySelectorAll('input,select,textarea')].filter(vis).length;
+    const buttons = [...document.querySelectorAll('button,a,[role="button"]')]
+      .filter((e) => vis(e) && (e.innerText || '').trim().length > 1).length;
+    const textLen = (document.body && document.body.innerText || '').trim().length;
+    return { fields, buttons, textLen };
+  }).catch(() => ({ fields: 0, buttons: 0, textLen: 0 }));
+}
+
+function setupPage(page) {
+  page.on('pageerror', (e) => console.log(`[create] page JS error: ${privacy.issueMessage(e && e.message, 'PAGE-500')}`));
+  page.setDefaultTimeout(15000);
+  page.setDefaultNavigationTimeout(GOTO_TIMEOUT_MS);
+  return page;
+}
+
+// Ek koshish: commit par ruko (poori site load hone ka intezaar nahi),
+// phir form/button dikhne tak samajhdari se intezaar karo. Site roke,
+// khali page de ya link galat ho to alag issue-code wala error do —
+// wajah samajh aaye, lekin site naam/URL/text kabhi bahar na jaye.
+async function loadOnce(page, url) {
+  const response = await page.goto(url, { waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS });
+  const status = response ? response.status() : 0;
+  // Pehle chhota intezaar: form aa gaya to turant aage. Kuch na aaye
+  // aur text ho (dheemi site) to lamba intezaar; bilkul khali ho to
+  // ek aur mauka de kar blank maan lo, 30-30 second mat atko.
+  await waitSettled(page, Math.min(SETTLE_MS, status >= 400 ? 5000 : 10000));
+  let content = await pageContent(page);
+  if (!content.fields && !content.buttons && status < 400) {
+    await waitSettled(page, content.textLen >= 3 ? SETTLE_MS : Math.min(SETTLE_MS, 10000));
+    content = await pageContent(page);
+  }
+  if (content.fields || content.buttons) return;
+  if (status === 403) throw new Error('site-blocked-403');
+  if (status === 429) throw new Error('security block 429');
+  if (status === 404) throw new Error('link-not-found-404');
+  if (status >= 500) throw new Error('page load server error');
+  if (content.textLen < 3) throw new Error('blank-page');
+  // Text hai par form/button nahi — challenge/accounts/general wala
+  // hissa aage inspect karke sambhalega, yahan fail mat karo.
+}
+
+// 3 koshish, har baar ruk kar aur naya page lekar. Pehli load par
+// naya context bhi (purani atki halat saaf ho jaye); beech wali reload
+// par wahi context rakho taaki session/cookies na tootein.
+async function navigate(context, page, rawUrl, { freshContext = false } = {}) {
+  const url = normalizeUrl(rawUrl);
   let lastErr;
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      await page.goto(url, { waitUntil: 'commit', timeout: 30000 });
-      await waitSettled(page, 10000);
-      return;
+      if (attempt > 1) {
+        await sleep(RETRY_DELAY_MS * attempt);
+        if (page) await page.close().catch(() => {});
+        page = null;
+        if (freshContext && context) {
+          await context.close().catch(() => {});
+          context = null;
+        }
+      }
+      if (!context) context = await newCreateContext();
+      if (!page) page = setupPage(await context.newPage());
+      await loadOnce(page, url);
+      return { context, page };
     } catch (e) {
       lastErr = e;
-      console.log(`[create] navigation fail (try ${attempt}/2): ${privacy.issueMessage(e && e.message, 'PAGE-408')}`);
-      if (attempt < 2) await page.waitForTimeout(500);
+      // Goto timeout hua lekin form asal me aa gaya ho to aage badho —
+      // dheemi site par yahi sabse aam wajah hoti hai.
+      if (page) {
+        const content = await pageContent(page);
+        if (content.fields || content.buttons) return { context, page };
+      }
+      console.log(`[create] navigation fail (try ${attempt}/3): ${privacy.issueMessage(e && e.message, 'PAGE-408')}`);
     }
   }
-  throw lastErr;
+  // Fail par page/context band karke do taaki caller finally me
+  // dobara band karne ki koshish me na atke; error issue-code wala hai.
+  if (page) await page.close().catch(() => {});
+  if (context) await context.close().catch(() => {});
+  const err = lastErr || new Error('page load nahi hua');
+  err.pageClosed = true;
+  throw err;
 }
 
 async function safeInspect(page) {
@@ -148,6 +229,13 @@ async function newCreateContext() {
     timezoneId: 'Asia/Kolkata',
     colorScheme: 'light',
   });
+  // Bhari media/font load mat karo — dheemi site par form jaldi aaye.
+  // Photo/script nahi roke: grid screenshot aur page ka kaam unse hai.
+  await context.route('**/*', (route) => {
+    const type = route.request().resourceType();
+    if (type === 'media' || type === 'font') return route.abort().catch(() => {});
+    return route.continue().catch(() => {});
+  }).catch(() => {});
   try { await context.addInitScript(antiblock.stealthInitScript()); } catch (_) {}
   await context.addInitScript(() => {
     Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
@@ -539,17 +627,12 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
   }
 
   try {
-    context = await newCreateContext();
-    page = await context.newPage();
-    page.on('pageerror', (e) => console.log(`[create] page JS error: ${privacy.issueMessage(e && e.message, 'PAGE-500')}`));
-    page.setDefaultTimeout(15000);
-    page.setDefaultNavigationTimeout(45000);
     await progress(setup
       ? `🛠 Setup: ${site.name} ka page khol raha hoon, dekh raha hoon kya mang raha hai...`
       : manual
         ? `✍️ Manual Account — ${site.name} ka page khol raha hoon. Jo detail page mangega, ek-ek karke tumse poochhunga...`
         : `🌐 ${site.name} par account bana raha hoon...`);
-    await gotoWithRetry(page, site.url);
+    ({ context, page } = await navigate(null, null, site.url, { freshContext: true }));
 
     let gridAsks = 0;
     let generalAsks = 0;
@@ -615,7 +698,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           cooldownWaited = true;
           await progress(`⏳ Site ne security block lagaya hai (${mins} minute). Wait karke dobara try karunga, run band mat karo...`);
           await page.waitForTimeout((mins * 60 + 15) * 1000);
-          await gotoWithRetry(page, site.url);
+          ({ context, page } = await navigate(context, page, site.url));
           continue;
         }
         const shot = await shotOf(page);
