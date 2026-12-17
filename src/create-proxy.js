@@ -19,10 +19,13 @@
 const config = require('./config');
 const fingerprint = require('./fingerprint');
 
-function proxyConfig() {
+// kind 'us' = US-only proxy key (Auto Create ka main rasta, Arbaz
+// 2026-12-17), kind 'in' = Telangana/AP key (backup; Form Fill me yahi).
+// Key kabhi log/repo me nahi — sirf config se aati hai, masked dikhti hai.
+function proxyConfig(kind) {
   const base = String(config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond').replace(/\/+$/, '');
-  const key = String(config.get('ARKOSE_PROXY_KEY') || '').trim();
-  return { base, key, configured: Boolean(base && key) };
+  const key = String(config.get(kind === 'us' ? 'ARKOSE_US_PROXY_KEY' : 'ARKOSE_PROXY_KEY') || '').trim();
+  return { base, key, configured: Boolean(base && key), kind: kind === 'us' ? 'us' : 'in' };
 }
 
 function newSessionId() {
@@ -68,7 +71,7 @@ function parseMultipart(buf, contentType) {
   return { form, files };
 }
 
-const STRIP_HEADERS = new Set(['host', 'content-length', 'connection', 'accept-encoding', 'proxy-connection']);
+const STRIP_HEADERS = new Set(['host', 'content-length', 'connection', 'proxy-connection']);
 
 function guessContentType(req, outer, bodyText) {
   const h = outer.headers || {};
@@ -172,10 +175,102 @@ function parseRawHttpResponse(body) {
  * (sirf non-http request par). Document/xhr/fetch proxy se fail ho to
  * abort + session failed — caller agla rasta try karega.
  */
-function createProxySession(profile) {
-  const cfg = proxyConfig();
+// ---- Speed: static cache + junk band (2026-12-17) ----
+// Proxy API par har request 5-15s leta hai. Ek hi script/css dobara
+// mangne par wahi samay phir lagta tha. Sirf surakshit static GET
+// cache hota hai: script/stylesheet, 200, cookie/auth bina, jawab me
+// set-cookie nahi, cache-control public/immutable ya lamba max-age.
+// URL sirf memory me rehta hai, log kabhi nahi. Cap ~24MB, TTL <=1h.
+const staticCache = new Map(); // url -> {at, ttl, outer, bytes}
+const inflight = new Map();    // url -> Promise<outer|null>
+let cacheBytes = 0;
+const CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const cacheStats = { hits: 0, stores: 0, deduped: 0 };
+function cacheableRequest(req, headers) {
+  if (req.method() !== 'GET') return false;
+  if (!['script', 'stylesheet'].includes(req.resourceType())) return false;
+  const h = {};
+  for (const [k, v] of Object.entries(headers || {})) h[k.toLowerCase()] = v;
+  return !h.cookie && !h.authorization;
+}
+function cacheTtlMs(outer) {
+  if (!outer || Number(outer.status) !== 200) return 0;
+  const h = {};
+  for (const [k, v] of Object.entries(outer.headers || {})) h[k.toLowerCase()] = v;
+  if (h['set-cookie']) return 0;
+  const cc = String(h['cache-control'] || '').toLowerCase();
+  if (/no-store|no-cache|private/.test(cc)) return 0;
+  const m = /max-age=(\d+)/.exec(cc);
+  const maxAge = m ? Number(m[1]) : 0;
+  if (!/immutable/.test(cc) && maxAge < 300) return 0;
+  return Math.min(Math.max(maxAge, 300), 3600) * 1000;
+}
+function cacheGet(url) {
+  const hit = staticCache.get(url);
+  if (!hit) return null;
+  if (Date.now() - hit.at > hit.ttl) {
+    staticCache.delete(url); cacheBytes -= hit.bytes; return null;
+  }
+  cacheStats.hits++;
+  return hit.outer;
+}
+function cachePut(url, outer) {
+  const ttl = cacheTtlMs(outer);
+  if (!ttl) return;
+  const bytes = Buffer.byteLength(String(outer.body || ''));
+  if (bytes > 2 * 1024 * 1024) return;
+  while (cacheBytes + bytes > CACHE_MAX_BYTES && staticCache.size) {
+    const oldest = staticCache.keys().next().value;
+    cacheBytes -= staticCache.get(oldest).bytes;
+    staticCache.delete(oldest);
+  }
+  const prev = staticCache.get(url);
+  if (prev) cacheBytes -= prev.bytes;
+  staticCache.set(url, { at: Date.now(), ttl, outer, bytes });
+  cacheBytes += bytes;
+  cacheStats.stores++;
+}
+
+// Bekaar heavy cheez: photo/video/font/analytics/chat widget form ke
+// liye zaroori nahi, proxy par har ek 5-15s khata hai. Captcha wale
+// host hamesha chalu — unki script/photo kabhi band nahi.
+const CAPTCHA_HOST_RE = /recaptcha|hcaptcha|challenges\.cloudflare\.com|turnstile|arkose|funcaptcha/i;
+const JUNK_HOST_RE = /google-analytics|googletagmanager|doubleclick|connect\.facebook|hotjar|mixpanel|segment\.(io|com)|amplitude|clarity\.ms|intercom|drift\.com|crisp\.chat|tawk\.to|fullstory|newrelic|datadoghq|sentry\.io|mouseflow|inspectlet|quantserve|scorecardresearch|adservice|adsystem/i;
+function isJunkRequest(url, type) {
+  if (CAPTCHA_HOST_RE.test(url)) return false;
+  if (type === 'media' || type === 'font' || type === 'manifest') return true;
+  if (type === 'image') {
+    // Grid/challenge wali photo chalu, baaki photo band.
+    return !/captcha|challenge|grid|verify/i.test(url);
+  }
+  if (['script', 'xhr', 'fetch', 'ping', 'other'].includes(type) && JUNK_HOST_RE.test(url)) return true;
+  return false;
+}
+
+// Aadha kata response pehchano (tunnel girne par bade jawab kat jaate
+// hain): content-length se body bahut chhoti, ya document HTML bina
+// band hue. Aisa jawab page ko bigaadta hai aur lamba wait karata hai —
+// jaldi retry hi dawa hai.
+function isTruncated(outer, rtype) {
+  if (!outer || typeof outer.body !== 'string') return true;
+  const h = {};
+  for (const [k, v] of Object.entries(outer.headers || {})) h[k.toLowerCase()] = v;
+  const declared = Number(h['content-length']);
+  if (declared > 0 && outer.encoding !== 'base64') {
+    const got = Buffer.byteLength(outer.body, 'utf8');
+    if (got < declared * 0.9) return true;
+  }
+  if (rtype === 'document' && Number(outer.status) === 200 &&
+      outer.encoding !== 'base64' && outer.body.length > 200 &&
+      /<html[\s>]/i.test(outer.body) && !/<\/html>/i.test(outer.body)) return true;
+  return false;
+}
+
+function createProxySession(profile, kind) {
+  const cfg = proxyConfig(kind);
   const sessionId = newSessionId();
   let failed = false;
+  let firstRequest = true;
 
   async function handle(route, context) {
     const req = route.request();
@@ -210,14 +305,31 @@ function createProxySession(profile) {
       headers['sec-fetch-site'] = sameSite;
       if (rtype === 'document') headers['sec-fetch-user'] = '?1';
     }
-    const reqTimeoutMs = rtype === 'document' ? 50000 : 20000;
+    const reqTimeoutMs = rtype === 'document' ? 50000
+      : ['script', 'stylesheet'].includes(rtype) ? 25000 : 20000;
     const payload = {
       url, method: req.method(), headers,
       session: sessionId, timeout: Math.ceil(reqTimeoutMs / 1000),
+    };
+    if (cfg.kind === 'us') {
+      // US-only key: pehli request par rotate=true = naya US IP, phir
+      // session wahi IP rakhta hai poore run me. Naya run = naya session
+      // = naya IP. Har request rotate karne se IP badalta rahega, isliye
+      // sirf pehli baar.
+      payload.country = 'US';
+      if (firstRequest) payload.rotate = true;
+    } else {
       // India/Telangana exit mango: timezone/locale/geolocation se mel
       // khaye. API ye field samajhta hai (na samjhe to ignore karega).
-      country: 'IN', state: 'Telangana',
-    };
+      payload.country = 'IN';
+      payload.state = 'Telangana';
+    }
+    firstRequest = false;
+    // Compression: bade jawab tunnel par katte hain, chhota jawab mango.
+    if (!headers['accept-encoding'] && !headers['Accept-Encoding']) {
+      headers['accept-encoding'] = 'gzip, deflate, br';
+    }
+    payload.compress = true;
     const postBuf = req.postDataBuffer();
     if (postBuf && postBuf.length) {
       const ct = headers['content-type'] || headers['Content-Type'] || '';
@@ -232,20 +344,43 @@ function createProxySession(profile) {
       }
     }
 
-    let outer = null;
-    try {
-      const res = await fetch(`${cfg.base}/v1/proxy`, {
-        method: 'POST',
-        headers: { 'X-API-Key': cfg.key, 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(reqTimeoutMs + 10000),
-      });
-      const text = await res.text();
-      if (res.ok) {
-        try { outer = JSON.parse(text); } catch (_) { outer = null; }
-        if (outer && typeof outer.body !== 'string') outer = null;
+    // Static cache: wahi script/css dobara proxy se mat mango.
+    const canCache = cacheableRequest(req, headers);
+    let outer = canCache ? cacheGet(url) : null;
+    if (!outer) {
+      const fetchOuter = async () => {
+        try {
+          const res = await fetch(`${cfg.base}/v1/proxy`, {
+            method: 'POST',
+            headers: { 'X-API-Key': cfg.key, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(reqTimeoutMs + 10000),
+          });
+          const text = await res.text();
+          if (!res.ok) return null;
+          let o = null;
+          try { o = JSON.parse(text); } catch (_) { o = null; }
+          if (o && typeof o.body !== 'string') o = null;
+          return o;
+        } catch (_) { return null; }
+      };
+      if (canCache && inflight.has(url)) {
+        cacheStats.deduped++;
+        outer = await inflight.get(url).catch(() => null);
+      } else if (canCache) {
+        const p = fetchOuter();
+        inflight.set(url, p);
+        try { outer = await p; } finally { inflight.delete(url); }
+        if (outer) cachePut(url, outer);
+      } else {
+        outer = await fetchOuter();
       }
-    } catch (_) { outer = null; }
+      if (outer && isTruncated(outer, rtype)) {
+        const retry = await fetchOuter().catch(() => null);
+        if (retry && !isTruncated(retry, rtype)) outer = retry;
+        else if (['document', 'script'].includes(rtype)) outer = null;
+      }
+    }
 
     if (!outer) {
       if (!['document', 'xhr', 'fetch'].includes(rtype)) {
@@ -335,4 +470,4 @@ function createProxySession(profile) {
   return { sessionId, handle, get failed() { return failed; } };
 }
 
-module.exports = { proxyConfig, createProxySession, parseMultipart, parseSetCookie, parseRawHttpResponse };
+module.exports = { proxyConfig, createProxySession, parseMultipart, parseSetCookie, parseRawHttpResponse, isJunkRequest, isTruncated, cacheStats };

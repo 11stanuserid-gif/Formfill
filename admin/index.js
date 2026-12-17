@@ -450,6 +450,7 @@ function createAdminApp() {
       adminId: config.adminId(),
       arkoseCaptchaKeyMasked: config.mask(config.get('ARKOSE_CAPTCHA_KEY')),
       arkoseProxyKeyMasked: config.mask(config.get('ARKOSE_PROXY_KEY')),
+      arkoseUsProxyKeyMasked: config.mask(config.get('ARKOSE_US_PROXY_KEY')),
       arkoseBase: config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond',
       browserOn: config.get('CHROMIUM_DISABLED') !== '1',
       // Chromium API mode (2026-12-16): mode api = Chromium alag server
@@ -481,6 +482,7 @@ function createAdminApp() {
     const body = req.body || {};
     const captcha = String(body.arkose_captcha_key || '').trim();
     const proxy = String(body.arkose_proxy_key || '').trim();
+    const usProxy = String(body.arkose_us_proxy_key || '').trim();
     const base = String(body.arkose_base || '').trim();
     const chrUrl = String(body.chromium_url || '').trim();
     const chrKey = String(body.chromium_key || '').trim();
@@ -488,14 +490,16 @@ function createAdminApp() {
     const chrMode = String(body.browser_mode || '').trim().toLowerCase();
     if (captcha && captcha.length < 8) return res.status(400).json({ ok: false, error: 'Captcha key bahut chhoti lagti hai — poori key dalo.' });
     if (proxy && proxy.length < 8) return res.status(400).json({ ok: false, error: 'Proxy key bahut chhoti lagti hai — poori key dalo.' });
+    if (usProxy && usProxy.length < 8) return res.status(400).json({ ok: false, error: 'US proxy key bahut chhoti lagti hai — poori key dalo.' });
     if (base && !/^https?:\/\/.+/.test(base)) return res.status(400).json({ ok: false, error: 'Arkose server URL sahi nahi hai (http:// ya https:// se shuru ho).' });
     if (chrUrl && !/^(https?|wss?):\/\/.+/.test(chrUrl)) return res.status(400).json({ ok: false, error: 'Chromium base URL sahi nahi hai (http://, https://, ws:// ya wss:// se shuru ho).' });
     if (chrKey && chrKey.length < 8) return res.status(400).json({ ok: false, error: 'Chromium API key bahut chhoti lagti hai — poori key dalo.' });
     if (chrAuth && !['x-api-key', 'bearer', 'query', 'none'].includes(chrAuth)) return res.status(400).json({ ok: false, error: 'Chromium key tareeka galat hai (x-api-key / bearer / query / none).' });
     if (chrMode && !['api', 'local'].includes(chrMode)) return res.status(400).json({ ok: false, error: 'Browser mode galat hai (api ya local).' });
-    if (!captcha && !proxy && !base && !chrUrl && !chrKey && !chrAuth && !chrMode) return res.status(400).json({ ok: false, error: 'Kuch change karne ko dala hi nahi.' });
+    if (!captcha && !proxy && !usProxy && !base && !chrUrl && !chrKey && !chrAuth && !chrMode) return res.status(400).json({ ok: false, error: 'Kuch change karne ko dala hi nahi.' });
     if (captcha) config.set('ARKOSE_CAPTCHA_KEY', captcha);
     if (proxy) config.set('ARKOSE_PROXY_KEY', proxy);
+    if (usProxy) config.set('ARKOSE_US_PROXY_KEY', usProxy);
     if (base) config.set('ARKOSE_BASE', base.replace(/\/+$/, ''));
     if (chrUrl) { config.set('CHROMIUM_URL', chrUrl.replace(/\/+$/, '')); if (!chrMode) config.set('BROWSER_MODE', 'api'); }
     if (chrKey) config.set('CHROMIUM_KEY', chrKey);
@@ -509,6 +513,7 @@ function createAdminApp() {
       ok: true,
       arkoseCaptchaKeyMasked: config.mask(config.get('ARKOSE_CAPTCHA_KEY')),
       arkoseProxyKeyMasked: config.mask(config.get('ARKOSE_PROXY_KEY')),
+      arkoseUsProxyKeyMasked: config.mask(config.get('ARKOSE_US_PROXY_KEY')),
       arkoseBase: config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond',
       browserMode: require('../src/chromium').browserMode(),
       chromiumUrl: config.get('CHROMIUM_URL') || '',

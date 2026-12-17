@@ -37,7 +37,24 @@ const MOBILE_DEVICES = [
 
 // Ek session = ek profile. major = browser ka asal Chrome major, taaki
 // UA, sec-ch-ua aur JS teeno ek hi version bole.
-function makeProfile(mobile, major) {
+const REGIONS = {
+  IN: { locale: 'en-IN', languages: ['en-IN', 'en'], acceptLanguage: 'en-IN,en;q=0.9',
+    timezones: ['Asia/Kolkata'],
+    geo: () => ({ latitude: 17.385 + (Math.random() - 0.5) * 0.2, longitude: 78.4867 + (Math.random() - 0.5) * 0.2, accuracy: 50 }) },
+  // US proxy exit ke saath pehchan bhi US ki: timezone/locale/geolocation
+  // IP se mel khaye, warna sakht site mismatch pakadti hai.
+  US: { locale: 'en-US', languages: ['en-US', 'en'], acceptLanguage: 'en-US,en;q=0.9',
+    timezones: ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles'],
+    geo: () => pick([
+      { latitude: 40.7128, longitude: -74.006, accuracy: 50 },
+      { latitude: 41.8781, longitude: -87.6298, accuracy: 50 },
+      { latitude: 39.7392, longitude: -104.9903, accuracy: 50 },
+      { latitude: 34.0522, longitude: -118.2437, accuracy: 50 },
+      { latitude: 32.7767, longitude: -96.797, accuracy: 50 },
+    ]) },
+};
+function makeProfile(mobile, major, region) {
+  const reg = REGIONS[region] || REGIONS.IN;
   const v = String(major || '131').replace(/\D/g, '') || '131';
   const brands = [
     { brand: 'Google Chrome', version: v },
@@ -53,14 +70,13 @@ function makeProfile(mobile, major) {
       viewport: d.viewport, screen: d.viewport,
       avail: { width: d.viewport.width, height: d.viewport.height },
       deviceScaleFactor: d.dsf, isMobile: true, hasTouch: true,
-      locale: 'en-IN', timezoneId: 'Asia/Kolkata', colorScheme: 'light',
+      locale: reg.locale, languages: reg.languages, acceptLanguage: reg.acceptLanguage,
+      timezoneId: pick(reg.timezones), colorScheme: 'light',
       platform: 'Linux armv8l', uaPlatform: 'Android', model: d.model,
       platformVersion: `${d.android}.0.0`, architecture: '', bitness: '',
       hardwareConcurrency: 8, deviceMemory: 8, maxTouchPoints: 5,
       webgl: d.webgl,
-      // Proxy exit Telangana/AP ka hota hai — geolocation usi ilaake ka,
-      // taaki timezone/locale/IP se mel khaye (Hyderabad ke aas-paas).
-      geolocation: { latitude: 17.385 + (Math.random() - 0.5) * 0.2, longitude: 78.4867 + (Math.random() - 0.5) * 0.2, accuracy: 50 },
+      geolocation: reg.geo(),
     };
   }
   const screen = pick(DESKTOP_SCREENS);
@@ -73,12 +89,13 @@ function makeProfile(mobile, major) {
     viewport, screen,
     avail: { width: screen.width, height: screen.height - 40 },
     deviceScaleFactor: 1, isMobile: false, hasTouch: false,
-    locale: 'en-IN', timezoneId: 'Asia/Kolkata', colorScheme: 'light',
+    locale: reg.locale, languages: reg.languages, acceptLanguage: reg.acceptLanguage,
+    timezoneId: pick(reg.timezones), colorScheme: 'light',
     platform: 'Win32', uaPlatform: 'Windows', model: '',
     platformVersion: '15.0.0', architecture: 'x86', bitness: '64',
     hardwareConcurrency: pick([4, 8, 8, 12, 16]), deviceMemory: 8, maxTouchPoints: 0,
     webgl: pick(DESKTOP_WEBGL),
-    geolocation: { latitude: 17.385 + (Math.random() - 0.5) * 0.2, longitude: 78.4867 + (Math.random() - 0.5) * 0.2, accuracy: 50 },
+    geolocation: reg.geo(),
   };
 }
 
@@ -96,7 +113,7 @@ function contextOptions(p) {
     colorScheme: p.colorScheme,
     geolocation: p.geolocation,
     extraHTTPHeaders: {
-      'accept-language': 'en-IN,en;q=0.9',
+      'accept-language': p.acceptLanguage || 'en-IN,en;q=0.9',
       'sec-ch-ua': p.secChUa,
       'sec-ch-ua-mobile': p.mobile ? '?1' : '?0',
       'sec-ch-ua-platform': `"${p.uaPlatform}"`,
@@ -116,7 +133,7 @@ function fixRequestHeaders(headers, p, resourceType) {
     set('sec-ch-ua', p.secChUa);
     set('sec-ch-ua-mobile', p.mobile ? '?1' : '?0');
     set('sec-ch-ua-platform', `"${p.uaPlatform}"`);
-    if (!lower['accept-language']) set('accept-language', 'en-IN,en;q=0.9');
+    if (!lower['accept-language']) set('accept-language', p.acceptLanguage || 'en-IN,en;q=0.9');
   }
   if (resourceType === 'document') {
     if (!lower['upgrade-insecure-requests']) set('upgrade-insecure-requests', '1');
@@ -136,8 +153,8 @@ function initScript(p) {
     };
     // webdriver: asli Chrome me undefined hota hai.
     def(navigator, 'webdriver', undefined);
-    def(navigator, 'languages', ['en-IN', 'en']);
-    def(navigator, 'language', 'en-IN');
+    def(navigator, 'languages', prof.languages || ['en-IN', 'en']);
+    def(navigator, 'language', prof.locale || 'en-IN');
     def(navigator, 'platform', prof.platform);
     def(navigator, 'hardwareConcurrency', prof.hardwareConcurrency);
     def(navigator, 'deviceMemory', prof.deviceMemory);
@@ -299,7 +316,7 @@ async function applyToPage(page, p) {
     const session = await page.context().newCDPSession(page);
     await session.send('Emulation.setUserAgentOverride', {
       userAgent: p.userAgent,
-      acceptLanguage: 'en-IN,en;q=0.9',
+      acceptLanguage: p.acceptLanguage || 'en-IN,en;q=0.9',
       platform: p.platform,
       userAgentMetadata: {
         brands: p.brands,

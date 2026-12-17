@@ -107,7 +107,7 @@ async function main() {
     [1, 2, 3, 4].every((n) => stuckProgress.some((t) => t.includes(`koshish ${n}/4`) || t.includes(`Koshish ${n}/4`))),
     stuckProgress.join(' | '));
   check('naya proxy lene ki khabar progress me aayi',
-    stuckProgress.filter((t) => /naya proxy liya/.test(t)).length >= 3,
+    stuckProgress.filter((t) => /naya .*proxy.* liya/.test(t)).length >= 3,
     stuckProgress.join(' | '));
   check('redirect wait line koshish ke saath aayi (dedup nahi hui)',
     stuckProgress.filter((t) => /redirect\/load ho raha hai \(koshish \d\/4\)/.test(t)).length >= 3,

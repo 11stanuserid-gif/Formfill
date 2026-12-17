@@ -16,6 +16,7 @@ const http = require('http');
  */
 async function startMockProxy(config, opts = {}) {
   const sessions = []; // pehli baar dikhne ke kram me session id
+  const payloads = []; // {url,country,rotate,session,key} test ke liye
   const sessionIdx = new Map();
   let requests = 0;
   const sockets = new Set();
@@ -46,6 +47,9 @@ async function startMockProxy(config, opts = {}) {
       requests++;
       let payload = {};
       try { payload = JSON.parse(raw.toString('utf8') || '{}'); } catch (_) {}
+      payloads.push({ url: payload.url, country: payload.country, state: payload.state,
+        rotate: payload.rotate, session: payload.session,
+        key: req.headers['x-api-key'] || '' });
       const sid = payload.session || '(no-session)';
       if (!sessionIdx.has(sid)) {
         sessionIdx.set(sid, sessions.length);
@@ -109,7 +113,7 @@ async function startMockProxy(config, opts = {}) {
   config.set('ARKOSE_BASE', `http://127.0.0.1:${server.address().port}`);
   config.set('ARKOSE_PROXY_KEY', 'mock-proxy-key');
   return {
-    sessions,
+    sessions, payloads,
     get requests() { return requests; },
     close() {
       for (const s of sockets) s.destroy();

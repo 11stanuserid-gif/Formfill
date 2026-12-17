@@ -629,6 +629,7 @@
     api('/api/settings').then(function (s) {
       $('keys-captcha-masked').textContent = s.arkoseCaptchaKeyMasked || 'not set';
       $('keys-proxy-masked').textContent = s.arkoseProxyKeyMasked || 'not set';
+      $('keys-us-proxy-masked').textContent = s.arkoseUsProxyKeyMasked || 'not set';
       $('keys-base-current').textContent = s.arkoseBase || '—';
       toggleState = { browserOn: !!s.browserOn, resultImageOn: !!s.resultImageOn, userPanelOn: !!s.userPanelOn };
       paintToggles();
@@ -643,15 +644,16 @@
     var payload = {
       arkose_captcha_key: $('keys-captcha-input').value.trim(),
       arkose_proxy_key: $('keys-proxy-input').value.trim(),
+      arkose_us_proxy_key: $('keys-us-proxy-input').value.trim(),
       arkose_base: $('keys-base-input').value.trim(),
     };
-    if (!payload.arkose_captcha_key && !payload.arkose_proxy_key && !payload.arkose_base) {
+    if (!payload.arkose_captcha_key && !payload.arkose_proxy_key && !payload.arkose_us_proxy_key && !payload.arkose_base) {
       showMsg('Kuch dala hi nahi — jo change karna hai wo bharo.', 'error'); return;
     }
     api('/api/settings/keys', { method: 'POST', body: JSON.stringify(payload) })
       .then(function () {
         showMsg('Keys save ho gayin — turant live hain.', 'ok');
-        $('keys-captcha-input').value = ''; $('keys-proxy-input').value = ''; $('keys-base-input').value = '';
+        $('keys-captcha-input').value = ''; $('keys-proxy-input').value = ''; $('keys-us-proxy-input').value = ''; $('keys-base-input').value = '';
         loadKeys();
       }).catch(function (err) { showMsg(err.message, 'error'); });
   });

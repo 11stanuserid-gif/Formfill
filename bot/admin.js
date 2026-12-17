@@ -252,6 +252,7 @@ async function showChannels(ctx) {
 async function showKeys(ctx) {
   const captcha = config.get('ARKOSE_CAPTCHA_KEY');
   const proxy = config.get('ARKOSE_PROXY_KEY');
+  const usProxy = config.get('ARKOSE_US_PROXY_KEY');
   const base = config.get('ARKOSE_BASE') || 'https://arkose.coinivo.bond';
   const noChromium = config.get('CHROMIUM_DISABLED') === '1';
   const resultImage = config.get('RESULT_IMAGE') !== '0';
@@ -261,10 +262,11 @@ async function showKeys(ctx) {
   const chr = require('../src/chromium').chromiumStatus();
   const authLabel = { 'x-api-key': 'X-API-Key header', bearer: 'Authorization Bearer', query: 'URL query (?api_key=)', none: 'koi key nahi' }[chr.auth] || chr.auth;
   await show(ctx,
-    `🔑 Keys\n\n🎯 Arkose Captcha Key: ${config.mask(captcha)}\n🌐 Arkose Proxy Key: ${config.mask(proxy)}\n🖥️ Arkose Server: ${base}\n🚫 Chromium: ${noChromium ? 'OFF (proxy-only mode)' : 'ON (browser backup)'}\n🌐 Browser Mode: ${chr.mode === 'api' ? 'API (alag server se, is machine par install nahi)' : 'Local (isi machine ka Chromium)'}\n🔗 Chromium Base URL: ${chr.url || 'set nahi hai'}\n🔑 Chromium API Key: ${chr.keyMasked}\n🪪 Key bhejne ka tareeka: ${authLabel}\n🖼️ Result Image: ${resultImage ? 'ON' : 'OFF'}\n\nTap a button, then send the new value. It applies immediately — no restart needed.`,
+    `🔑 Keys\n\n🎯 Arkose Captcha Key: ${config.mask(captcha)}\n🌐 Arkose Proxy Key (Telangana): ${config.mask(proxy)}\n🇺🇸 US Proxy Key (Auto Create main): ${config.mask(usProxy)}\n🖥️ Arkose Server: ${base}\n🚫 Chromium: ${noChromium ? 'OFF (proxy-only mode)' : 'ON (browser backup)'}\n🌐 Browser Mode: ${chr.mode === 'api' ? 'API (alag server se, is machine par install nahi)' : 'Local (isi machine ka Chromium)'}\n🔗 Chromium Base URL: ${chr.url || 'set nahi hai'}\n🔑 Chromium API Key: ${chr.keyMasked}\n🪪 Key bhejne ka tareeka: ${authLabel}\n🖼️ Result Image: ${resultImage ? 'ON' : 'OFF'}\n\nTap a button, then send the new value. It applies immediately — no restart needed.`,
     Markup.inlineKeyboard([
       [cbtn('🎯 Set Captcha Key', 'adm:keyset:ARKOSE_CAPTCHA_KEY')],
       [cbtn('🌐 Set Proxy Key', 'adm:keyset:ARKOSE_PROXY_KEY')],
+      [cbtn('🇺🇸 Set US Proxy Key', 'adm:keyset:ARKOSE_US_PROXY_KEY')],
       [cbtn('🖥️ Set Arkose Server URL', 'adm:keyset:ARKOSE_BASE')],
       [cbtn(chr.mode === 'api' ? '🌐 Browser Mode: API (Local karne ko dabao)' : '💻 Browser Mode: Local (API karne ko dabao)', 'adm:browsermodetoggle')],
       [cbtn('🔗 Set Chromium Base URL', 'adm:keyset:CHROMIUM_URL')],
@@ -487,6 +489,7 @@ function setupAdmin(bot) {
         adminState.set(ctx.from.id, { step: 'keyset', keyName: param });
         const labels = {
           ARKOSE_PROXY_KEY: 'Arkose Proxy key',
+          ARKOSE_US_PROXY_KEY: 'US Proxy key (Auto Create ke liye)',
           ARKOSE_BASE: 'Arkose Server URL (e.g. http://localhost:8100)',
           CHROMIUM_URL: 'Chromium Base URL (Arkose second version wala, e.g. https://server:port ya ws://server:port/...)',
           CHROMIUM_KEY: 'Chromium API key',
