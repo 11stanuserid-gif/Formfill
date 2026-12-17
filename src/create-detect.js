@@ -10,6 +10,24 @@ async function inspectPage(page) {
       const r = el.getBoundingClientRect();
       return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
     };
+    // Open shadow DOM ke andar ke field/button bhi dekho — kai nayi site
+    // form wahi rakhti hain, aam querySelector wahan nahi pahunchta.
+    const collectAll = (selector) => {
+      const out = [];
+      const walk = (root) => {
+        root.querySelectorAll(selector).forEach((el) => out.push(el));
+        root.querySelectorAll('*').forEach((el) => { if (el.shadowRoot) walk(el.shadowRoot); });
+      };
+      walk(document);
+      return out;
+    };
+    // Purane step ke nishan saaf karo — warna chhupa purana button
+    // naye button ke number se takra kar galat click karwa deta hai.
+    collectAll('[data-sfb-btn], [data-sfb-idx], [data-sfb-tile]').forEach((el) => {
+      el.removeAttribute('data-sfb-btn');
+      el.removeAttribute('data-sfb-idx');
+      el.removeAttribute('data-sfb-tile');
+    });
     const labelFor = (el) => {
       if (el.id) {
         const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
@@ -20,7 +38,7 @@ async function inspectPage(page) {
       return el.getAttribute('aria-label') || '';
     };
     const fields = [];
-    const els = document.querySelectorAll('input, select, textarea');
+    const els = collectAll('input, select, textarea');
     els.forEach((el, i) => {
       const type = (el.getAttribute('type') || el.tagName).toLowerCase();
       if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type)) return;
@@ -64,17 +82,49 @@ async function inspectPage(page) {
       });
     });
     const buttons = [];
-    document.querySelectorAll('button, input[type=submit], input[type=button], a[role=button], a[href]').forEach((el, i) => {
+    const seenBtnText = new Set();
+    const addButton = (el, rawText) => {
       if (!visible(el) || el.disabled) return;
       if (el.classList && el.classList.contains('rc-tile')) return; // grid tiles alag handle hote hain
-      const text = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
-      if (!text) return;
-      // Plain links sirf tab, jab wo action jaise lagein (Log in / Sign up...)
-      if (el.tagName === 'A' && el.getAttribute('role') !== 'button' &&
-          !/log ?in|sign ?up|get started|continue|register|next/i.test(text)) return;
-      el.setAttribute('data-sfb-btn', String(i));
-      buttons.push({ idx: i, text: text.slice(0, 60), type: (el.getAttribute('type') || '').toLowerCase() });
+      const text = String(rawText || '').replace(/\s+/g, ' ').trim();
+      if (!text || text.length > 80) return;
+      const key = text.toLowerCase();
+      if (seenBtnText.has(key)) return; // ek hi naam ke dohraaye button ek baar
+      seenBtnText.add(key);
+      const idx = buttons.length;
+      el.setAttribute('data-sfb-btn', String(idx));
+      buttons.push({ idx, text: text.slice(0, 60), type: (el.getAttribute('type') || '').toLowerCase() });
+    };
+    // Asli button/link ke saath role/onclick wale bhi — kai site par
+    // "button" asal me div/span hota hai, pehle wahi miss ho jata tha
+    // aur setup me khali list ke saath sirf "dobara" bachta tha.
+    collectAll('button, input[type=submit], input[type=button], input[type=image], a[href], a[role=button], [role=button], [role=link], [role=tab], [role=menuitem], [onclick]')
+      .forEach((el) => {
+        const text = el.innerText || el.value || el.getAttribute('aria-label') ||
+          el.getAttribute('title') || el.getAttribute('alt') || '';
+        // Plain links sirf tab, jab wo action jaise lagein (Log in / Sign up...)
+        if (el.tagName === 'A' && el.getAttribute('role') !== 'button' && !el.hasAttribute('onclick') &&
+            !/log ?in|sign ?up|sign ?in|get started|continue|register|next|join|create|start|apply|book|order|buy/i.test(text)) return;
+        addButton(el, text);
+      });
+    // Cursor-pointer wale div/span/li — bina role/onclick ke bhi site
+    // inhe button jaise use karti hai. Chhota text, andar koi aur
+    // clickable na ho, tabhi button mano (poora dabba nahi uthana).
+    collectAll('div, span, li, p').forEach((el) => {
+      const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      if (!text || text.length < 2 || text.length > 40) return;
+      if (el.querySelector('input, button, a, select, textarea')) return;
+      const r = el.getBoundingClientRect();
+      if (r.height > 90 || r.width > 640) return;
+      if (getComputedStyle(el).cursor !== 'pointer') return;
+      addButton(el, text);
     });
+    // Action jaise button pehle (Sign up/Continue...), baaki baad me —
+    // admin ko options me kaam wala button upar dikhe.
+    const actionRank = (b) =>
+      /sign ?up|register|create( new)? account|get started|join|continue|next|verify|submit|start|log ?in|proceed|apply/i.test(b.text) ? 0
+      : /privacy|terms|cookie|forgot|back|cancel|skip|resend/i.test(b.text) ? 2 : 1;
+    buttons.sort((a, b) => actionRank(a) - actionRank(b));
     // Captcha presence — sirf VISIBLE widget. Multi-step form me captcha
     // baad wale step par hidden pada ho to pehle step par hi solver call
     // ho jata tha (TestGram test me pakda gaya).

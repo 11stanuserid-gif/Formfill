@@ -40,6 +40,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const GOTO_TIMEOUT_MS = Number(process.env.CREATE_GOTO_TIMEOUT_MS) || 60000;
 const SETTLE_MS = Number(process.env.CREATE_SETTLE_MS) || 30000;
 const RETRY_DELAY_MS = Number(process.env.CREATE_RETRY_DELAY_MS) || 2000;
+// Page aadha load ho / form der se aaye to admin ko "dobara" likhne ki
+// majboori na ho: bot khud 2 baar ruk kar phir check karta hai.
+const RECHECK_MS = Number(process.env.CREATE_RECHECK_MS) || 4000;
+// Click/recheck ke baad form/button ka intezaar (production 15s).
+const WAIT_MS = Math.min(15000, Math.max(SETTLE_MS, 2000));
 
 async function waitSettled(page, capMs = 6000) {
   await page.waitForFunction(() => {
@@ -246,6 +251,51 @@ async function clickBtn(page, btn) {
     console.log(`[create] button JS click: ${ok}`);
     return ok;
   }
+}
+
+// Popup/cookie wala band karne ka button dikhe to bot khud band karke
+// phir page check kare — admin ko setup me atke rehna na pade. Sirf
+// band/cookie-accept wale button dabte hain, form wala button kabhi
+// nahi. Button ka text log me kabhi nahi jata, sirf ginti.
+async function dismissPopups(page) {
+  let closed = 0;
+  for (let i = 0; i < 3; i++) {
+    const did = await page.evaluate(() => {
+      const visible = (el) => {
+        const st = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+      };
+      const els = document.querySelectorAll(
+        'button, a[href], [role=button], [onclick], div, span');
+      for (const el of els) {
+        if (!visible(el)) continue;
+        const text = (el.innerText || el.getAttribute('aria-label') ||
+          el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+        if (!text || text.length > 40) continue;
+        const near = `${el.className || ''} ${el.id || ''} ` +
+          `${(el.closest('[class*=cookie i], [class*=consent i], [class*=popup i], [class*=modal i], [class*=banner i], [id*=cookie i], [id*=popup i], [id*=modal i]') || {}).className || ''}`;
+        const isClose = /^[×✕✖x]$/i.test(text) ||
+          /^(close|dismiss|band karo|band karein|got it|samajh gaya|okay|ok)$/i.test(text) ||
+          /close|dismiss/i.test(el.getAttribute('aria-label') || '');
+        const isCookieAccept = /cookie|consent/i.test(near) &&
+          /accept|allow|agree|ok|got it|haan/i.test(text);
+        const isPopupClose = /popup|modal|banner/i.test(near) && isClose;
+        if (isClose || isCookieAccept || isPopupClose) {
+          // Form ke andar ka "OK/Close" submit ho sakta hai — use mat dabao.
+          if (el.closest('form') && !/cookie|consent|popup|modal/i.test(near)) continue;
+          el.click();
+          return true;
+        }
+      }
+      return false;
+    }).catch(() => false);
+    if (!did) break;
+    closed++;
+    await page.waitForTimeout(450);
+  }
+  if (closed) console.log(`[create] popup band kiya (${closed})`);
+  return closed;
 }
 
 async function fillField(page, field, value) {
@@ -717,14 +767,15 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
   }
 
   // Button chunna: setup me admin chunta hai, replay me recorded wala.
-  async function chooseButton(info, recStep) {
+  async function chooseButton(info, recStep, opts) {
     const buttons = info.buttons || [];
     if (!buttons.length) return null;
     if (setup && askButton) {
       askedAny = true;
-      const chosen = await askButton(buttons, info);
-      if (chosen) return chosen;
-      return pickButton(buttons);
+      const chosen = await askButton(buttons, info, opts || {});
+      // Admin ne band kiya to band hi karo, khud button mat dabao.
+      if (!chosen) return { cancelled: true };
+      return chosen; // button object ya { recheck: true }
     }
     if (recStep && recStep.button) {
       const exact = buttons.find((b) => b.text.trim().toLowerCase() === String(recStep.button).trim().toLowerCase());
@@ -756,6 +807,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
 
     let gridAsks = 0;
     let generalAsks = 0;
+    let stuckRechecks = 0;
     const captchaState = { count: 0, prefetch: null };
     let cooldownWaited = false;
 
@@ -764,11 +816,14 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         return finish({ ok: false, steps, account, summary: privacy.issueMessage('run rok diya gaya') });
       }
       const stepStartedAt = Date.now();
+      await dismissPopups(page);
       let info = await safeInspect(page);
       if (step === 1 && !info.fields.length && !info.buttons.length) {
-        await waitSettled(page, 30000);
+        await waitSettled(page, SETTLE_MS);
+        await dismissPopups(page);
         info = await safeInspect(page);
       }
+      if (info.fields.length) stuckRechecks = 0;
       let fields = info.fields.map((f) => ({ ...f, kind: classifyField(f) }));
       const recStep = recorded[recIdx] || null;
 
@@ -865,7 +920,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
             finishStep();
             await progress('▶️ Aage wala button dabaa raha hoon...');
             await clickBtn(page, btn);
-            await waitSettled(page, 15000);
+            await waitSettled(page, WAIT_MS);
             continue;
           }
         }
@@ -876,12 +931,13 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           const r = await handleGrid(page, info, askWrap, progress);
           if (r === 'cancel') return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
           const btn = await chooseButton(info, recStep);
-          if (btn) {
+          if (btn && btn.cancelled) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
+          if (btn && !btn.recheck) {
             record.button = btn.text;
             await clickBtn(page, btn);
           }
           finishStep();
-          await waitSettled(page, 15000);
+          await waitSettled(page, WAIT_MS);
           continue;
         }
         // Sirf captcha + button wala page
@@ -893,23 +949,71 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
               summary: privacy.issueMessage('captcha solve nahi hua') });
           }
         }
-        const btn = await chooseButton(info, recStep);
+        const btn = await chooseButton(info, recStep,
+          setup ? { image: await shotOf(page), recheck: true } : {});
+        if (btn && btn.cancelled) {
+          return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
+        }
+        if (btn && btn.recheck) {
+          stuckRechecks = 0;
+          await progress('🔄 Page phir se check kar raha hoon...');
+          await page.waitForTimeout(RECHECK_MS);
+          await dismissPopups(page);
+          await waitSettled(page, WAIT_MS);
+          continue;
+        }
         if (btn && info.captcha) {
           const pacedMs = 2300 - (Date.now() - stepStartedAt);
           if (pacedMs > 0) await page.waitForTimeout(pacedMs);
         }
-        if (btn && (step === 1 || setup || /continue|next|verify|get started|sign ?up|log ?in|create/i.test(btn.text))) {
+        // Recorded flow wala button replay me hamesha dabega, naam
+        // chahe jo ho — setup me admin ne wahi chuna tha.
+        const recordedBtn = !!(recStep && recStep.button && btn &&
+          btn.text.trim().toLowerCase() === String(recStep.button).trim().toLowerCase());
+        if (btn && (step === 1 || setup || recordedBtn || /continue|next|verify|get started|sign ?up|log ?in|create|join|register|start/i.test(btn.text))) {
           record.button = btn.text;
           finishStep();
+          stuckRechecks = 0;
           await progress('▶️ Aage wala button dabaa raha hoon...');
           await clickBtn(page, btn);
           await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
-          await waitSettled(page, 15000);
+          await waitSettled(page, WAIT_MS);
+          continue;
+        }
+        // Form/button abhi nahi aaya — page aadha load ho sakta hai.
+        // Admin ko "dobara" likhne ki majboori na ho: bot khud 2 baar
+        // ruk kar phir check kare, uske baad hi poochhe.
+        if (!info.buttons.length && stuckRechecks < 2) {
+          stuckRechecks++;
+          await progress(`⏳ Page abhi pura nahi aaya lagta hai — khud phir check kar raha hoon (${stuckRechecks}/2)...`);
+          await page.waitForTimeout(RECHECK_MS);
+          await dismissPopups(page);
+          await waitSettled(page, WAIT_MS);
           continue;
         }
         if (generalAsks < 3) {
           generalAsks++;
           const shot = await shotOf(page);
+          // Setup me button options inline do (screenshot sirf admin ko,
+          // Privacy ON par bot screenshot rokta hai) + dobara-check.
+          if (setup && askButton && info.buttons.length) {
+            askedAny = true;
+            const chosen = await askButton(info.buttons, info, { image: shot, recheck: true });
+            if (!chosen) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
+            if (chosen.recheck) {
+              stuckRechecks = 0;
+              await page.waitForTimeout(RECHECK_MS);
+              await dismissPopups(page);
+              await waitSettled(page, WAIT_MS);
+              continue;
+            }
+            record.button = chosen.text;
+            finishStep();
+            stuckRechecks = 0;
+            await clickBtn(page, chosen);
+            await waitSettled(page, WAIT_MS);
+            continue;
+          }
           const btnList = info.buttons.map((b, i) => `${i + 1}. ${b.text}`).join('\n');
           const answer = await askWrap(
             `${setup ? '🛠 Setup: ' : ''}🤔 Page par aage ka raasta saaf nahi hai (screenshot dekho):\n` +
@@ -923,11 +1027,15 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           if (chosen) {
             record.button = chosen.text;
             finishStep();
+            stuckRechecks = 0;
             await clickBtn(page, chosen);
-            await waitSettled(page, 15000);
+            await waitSettled(page, WAIT_MS);
           } else {
+            // "dobara" wala purana rasta: page phir check karo.
+            stuckRechecks = 0;
             await page.waitForTimeout(3000);
-            await waitSettled(page, 15000);
+            await dismissPopups(page);
+            await waitSettled(page, WAIT_MS);
           }
           continue;
         }
@@ -1004,21 +1112,50 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       }
 
       const btn = await chooseButton(info, recStep);
-      if (!btn) {
-        await waitSettled(page, 15000);
+      if (btn && btn.cancelled) {
+        return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
+      }
+      if (!btn || btn.recheck) {
+        await dismissPopups(page);
+        await waitSettled(page, WAIT_MS);
         const again = await safeInspect(page).catch(() => null);
         if (again && (again.fields.length || (again.challenge && again.challenge.grid) || pickButton(again.buttons))) {
           finishStep();
           continue;
         }
+        // Button der se aa raha ho to khud 2 baar phir check karo,
+        // admin ko "dobara" likhne ki majboori na ho.
+        if (stuckRechecks < 2) {
+          stuckRechecks++;
+          await progress(`⏳ Aage wala button abhi nahi dikha — khud phir check kar raha hoon (${stuckRechecks}/2)...`);
+          finishStep();
+          await page.waitForTimeout(RECHECK_MS);
+          await dismissPopups(page);
+          await waitSettled(page, WAIT_MS);
+          continue;
+        }
         if (generalAsks < 3) {
           generalAsks++;
           const shot = await shotOf(page);
+          const btnList = (info.buttons || []).map((b, i) => `${i + 1}. ${b.text}`).join('\n');
           const answer = await askWrap(
             `${setup ? '🛠 Setup: ' : ''}🤔 Form bhar diya lekin aage badhne wala button nahi mil raha (screenshot dekho).\n` +
+            (btnList ? `Page par ye button hain, number ya naam bhejo:\n${btnList}\n` : '') +
             `"dobara" bhejo to phir check karunga, ya batao kya karun:`,
-            { kind: 'general', buttons: [] }, { image: shot });
+            { kind: 'general', buttons: (info.buttons || []).map((b) => b.text) }, { image: shot });
           if (!answer) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
+          const num = parseInt(String(answer).trim(), 10);
+          const chosen = (!isNaN(num) && info.buttons[num - 1]) ||
+            (info.buttons || []).find((b) => b.text.toLowerCase().includes(String(answer).trim().toLowerCase()));
+          if (chosen) {
+            record.button = chosen.text;
+            finishStep();
+            stuckRechecks = 0;
+            await clickBtn(page, chosen);
+            await waitSettled(page, WAIT_MS);
+            continue;
+          }
+          stuckRechecks = 0;
           finishStep();
           await page.waitForTimeout(2000);
           continue;

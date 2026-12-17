@@ -107,12 +107,24 @@ function setupCreate(bot, deps) {
   }
 
   function makeAskButton(ctx) {
-    return async (buttons, info) => {
+    return async (buttons, info, opts = {}) => {
       const sessionId = ++buttonSessionSeq;
       const rows = buttons.slice(0, 12).map((b, i) => [
         { text: `${i + 1}. ${b.text}`.slice(0, 60), callback_data: `crbtn:${sessionId}:${i}`, style: 'primary' },
       ]);
+      if (opts.recheck) {
+        rows.push([{ text: '🔄 Dobara check karo', callback_data: `crbtn:${sessionId}:-2`, style: 'primary' }]);
+      }
       rows.push([{ text: '❌ Setup band karo', callback_data: `crbtn:${sessionId}:-1`, style: 'danger' }]);
+      // Screenshot sirf setup karne wale admin ko; Privacy ON par bilkul
+      // nahi (site dikh sakti hai). Button text admin ko dikhta hai kyunki
+      // usi ki site hai — log/hisaab me button text kabhi nahi jata.
+      if (opts.image && privacy.privacyOn() && isAdminUser(ctx.from.id)) {
+        await ctx.reply('(🔒 Privacy ON hai, screenshot nahi bheja.)').catch(() => {});
+      } else if (opts.image) {
+        await ctx.replyWithPhoto({ source: opts.image },
+          { caption: '🛠 Setup: page aisa dikh raha hai, neeche se button chuno.' }).catch(() => {});
+      }
       await ctx.reply(
         `🛠 Setup: Page par ye button hain. Kaunsa button dabaaun?\n` +
         `(Agli baar se bot khud wahi dabayega)`,
@@ -135,7 +147,7 @@ function setupCreate(bot, deps) {
     if (!w || w.userId !== ctx.from.id) return;
     buttonWaiters.delete(sessionId);
     clearTimeout(w.timer);
-    w.resolve(idx >= 0 ? w.buttons[idx] || null : null);
+    w.resolve(idx >= 0 ? w.buttons[idx] || null : idx === -2 ? { recheck: true } : null);
   });
 
   function makeProgress(ctx, keyboard) {
