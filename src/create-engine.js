@@ -45,6 +45,73 @@ const RETRY_DELAY_MS = Number(process.env.CREATE_RETRY_DELAY_MS) || 2000;
 const RECHECK_MS = Number(process.env.CREATE_RECHECK_MS) || 4000;
 // Click/recheck ke baad form/button ka intezaar (production 15s).
 const WAIT_MS = Math.min(15000, Math.max(SETTLE_MS, 2000));
+// Redirect/loading settle (2026-12-17): page par "Redirecting" dikh
+// raha ho tabhi bot check karke "raasta saaf nahi" bol deta tha.
+// Ab URL badalna band + loading text gayab + network shaant hone tak
+// wait, cap ke andar (default 45s). Beech me issue/screenshot nahi.
+const REDIRECT_WAIT_MS = Number(process.env.CREATE_REDIRECT_WAIT_MS) || 45000;
+const LOADING_RE = /redirecting|please wait|just a moment|checking your browser|verifying you|one moment|taking you|wait a moment|loading\.\.\.|page is loading/i;
+
+async function pageState(page) {
+  return page.evaluate(() => {
+    const vis = (e) => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+      return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+    let fields = 0, buttons = 0, text = '';
+    const scan = (doc) => {
+      fields += [...doc.querySelectorAll('input,select,textarea')].filter(vis).length;
+      buttons += [...doc.querySelectorAll('button,a[href],[role="button"],[onclick]')].filter(vis).length;
+      text += ' ' + ((doc.body && doc.body.innerText) || '');
+      doc.querySelectorAll('iframe').forEach((f) => {
+        try { if (f.contentDocument) scan(f.contentDocument); } catch (_) {}
+      });
+    };
+    scan(document);
+    return { url: location.href, ready: document.readyState, fields, buttons,
+      textLen: text.trim().length };
+  }).then((st) => ({ ...st, loading: false })).catch(() => null);
+}
+// Loading text alag se: body text bahar nahi jata, sirf boolean.
+async function isLoadingText(page) {
+  return page.evaluate((reSrc) => {
+    const re = new RegExp(reSrc, 'i');
+    let hit = false;
+    const scan = (doc) => {
+      if (re.test((doc.body && doc.body.innerText) || '')) hit = true;
+      doc.querySelectorAll('iframe').forEach((f) => {
+        try { if (f.contentDocument) scan(f.contentDocument); } catch (_) {}
+      });
+    };
+    scan(document);
+    return hit;
+  }, LOADING_RE.source).catch(() => false);
+}
+
+async function waitRedirectSettle(page, progress) {
+  const deadline = Date.now() + REDIRECT_WAIT_MS;
+  let lastUrl = null, stableSince = Date.now(), told = false, sawLoading = false;
+  while (Date.now() < deadline) {
+    const st = await pageState(page);
+    if (!st) { await sleep(400); continue; }
+    if (st.url !== lastUrl) { lastUrl = st.url; stableSince = Date.now(); }
+    const loading = await isLoadingText(page);
+    if (loading) {
+      sawLoading = true; stableSince = Date.now();
+      if (!told && progress) {
+        told = true;
+        try { await progress('⏳ Page redirect/load ho raha hai — ruk kar wait kar raha hoon, issue nahi hai...'); } catch (_) {}
+      }
+      await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
+      await sleep(400);
+      continue;
+    }
+    const stableMs = Date.now() - stableSince;
+    if ((st.fields || st.buttons) && stableMs >= 400) return true;
+    if (st.ready === 'complete' && stableMs >= (sawLoading ? 700 : 800)) return true;
+    await sleep(350);
+  }
+  console.log('[create] redirect settle cap khatm — aage check kar raha hoon');
+  return false;
+}
 
 async function waitSettled(page, capMs = 6000) {
   await page.waitForFunction(() => {
@@ -84,9 +151,11 @@ function setupPage(page) {
 // phir form/button dikhne tak samajhdari se intezaar karo. Site roke,
 // khali page de ya link galat ho to alag issue-code wala error do —
 // wajah samajh aaye, lekin site naam/URL/text kabhi bahar na jaye.
-async function loadOnce(page, url) {
+async function loadOnce(page, url, progress) {
   const response = await page.goto(url, { waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS });
   const status = response ? response.status() : 0;
+  // Redirect chain chal rahi ho to beech me fail/check mat karo.
+  if (status < 400) await waitRedirectSettle(page, progress);
   // Pehle chhota intezaar: form aa gaya to turant aage. Kuch na aaye
   // aur text ho (dheemi site) to lamba intezaar; bilkul khali ho to
   // ek aur mauka de kar blank maan lo, 30-30 second mat atko.
@@ -145,7 +214,7 @@ function routeOrder(savedRouteId) {
 // jati hai); block/khali/link galat par round dobara nahi — wajah pakki
 // hai, sirf rasta badalna kaam karega. Beech wali reload (cooldown ke
 // baad) par wahi context/route rakho taaki session/cookies na tootein.
-async function navigate(context, page, rawUrl, { freshContext = false, savedRoute = null, onRoute = null, tried = null } = {}) {
+async function navigate(context, page, rawUrl, { freshContext = false, savedRoute = null, onRoute = null, tried = null, progress = null } = {}) {
   const url = normalizeUrl(rawUrl);
   if (!freshContext && context) {
     // Wahi context, wahi rasta — sirf page dobara kholo (3 koshish).
@@ -158,7 +227,7 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
           page = null;
         }
         if (!page) page = setupPage(await context.newPage());
-        await loadOnce(page, url);
+        await loadOnce(page, url, progress);
         return { context, page, route: null };
       } catch (e) {
         lastErr = e;
@@ -196,7 +265,7 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
       try {
         ctx = await newCreateContext(route);
         pg = setupPage(await ctx.newPage());
-        await loadOnce(pg, url);
+        await loadOnce(pg, url, progress);
         console.log(`[create] route ${route.id} kaam kar gaya`);
         return { context: ctx, page: pg, route: route.id };
       } catch (e) {
@@ -240,8 +309,16 @@ async function safeInspect(page) {
 
 const shotOf = (page) => page.screenshot({ type: 'jpeg', quality: 75 }).catch(() => null);
 
+async function locateAnywhere(page, selector) {
+  for (const frame of page.frames()) {
+    const loc = frame.locator(selector).first();
+    if (await loc.count().catch(() => 0)) return loc;
+  }
+  return page.locator(selector).first();
+}
+
 async function clickBtn(page, btn) {
-  const el = page.locator(`[data-sfb-btn="${btn.idx}"]`).first();
+  const el = await locateAnywhere(page, `[data-sfb-btn="${btn.idx}"]`);
   try {
     await el.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
     await el.click({ timeout: 8000 });
@@ -299,7 +376,7 @@ async function dismissPopups(page) {
 }
 
 async function fillField(page, field, value) {
-  const el = page.locator(`[data-sfb-idx="${field.idx}"]`).first();
+  const el = await locateAnywhere(page, `[data-sfb-idx="${field.idx}"]`);
   if (field.kind === 'file') {
     await el.setInputFiles(value);
   } else if (field.kind === 'checkbox') {
@@ -415,7 +492,7 @@ async function handleGrid(page, info, ask, progress) {
     ? []
     : [...new Set(String(answer).match(/[1-9]/g) || [])].map(Number);
   for (const n of nums) {
-    const tile = page.locator(`[data-sfb-tile="${n - 1}"]`).first();
+    const tile = await locateAnywhere(page, `[data-sfb-tile="${n - 1}"]`);
     const already = await tile.evaluate((el) => el.classList.contains('selected')).catch(() => false);
     if (!already) {
       await tile.click({ timeout: 5000 }).catch(async () => {
@@ -793,7 +870,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         ? `✍️ Manual Account — ${site.name} ka page khol raha hoon. Jo detail page mangega, ek-ek karke tumse poochhunga...`
         : `🌐 ${site.name} par account bana raha hoon...`);
     const nav = await navigate(null, null, site.url, {
-      freshContext: true,
+      freshContext: true, progress,
       savedRoute: site.route || (site.flow && site.flow.route) || null,
       tried: routesTried,
       onRoute: async (route, round) => {
@@ -807,6 +884,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
 
     let gridAsks = 0;
     let generalAsks = 0;
+    let lastStuckSig = ''; let sameStuckAsks = 0;
     let stuckRechecks = 0;
     // Stuck-run fix (2026-12-17): lagatar khali-fields steps (form kabhi
     // aaya hi nahi) par loop todo — warna user lock phasa rehta hai.
@@ -820,6 +898,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         return finish({ ok: false, steps, account, summary: privacy.issueMessage('run rok diya gaya') });
       }
       const stepStartedAt = Date.now();
+      await waitRedirectSettle(page, progress);
       await dismissPopups(page);
       let info = await safeInspect(page);
       if (step === 1 && !info.fields.length && !info.buttons.length) {
@@ -878,7 +957,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           cooldownWaited = true;
           await progress(`⏳ Site ne security block lagaya hai (${mins} minute). Wait karke dobara try karunga, run band mat karo...`);
           await page.waitForTimeout((mins * 60 + 15) * 1000);
-          ({ context, page } = await navigate(context, page, site.url));
+          ({ context, page } = await navigate(context, page, site.url, { progress }));
           continue;
         }
         const shot = await shotOf(page);
@@ -1036,11 +1115,25 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
             continue;
           }
           const btnList = info.buttons.map((b, i) => `${i + 1}. ${b.text}`).join('\n');
+          const sig = info.buttons.map((b) => b.text).join('|');
+          sameStuckAsks = sig === lastStuckSig ? sameStuckAsks + 1 : 1;
+          lastStuckSig = sig;
+          if (sameStuckAsks > 2) {
+            // Wahi haal baar-baar: wahi message phir mat bhejo, saaf
+            // code ke saath ruk jao (loop/lock nahi phansega).
+            return finish({ ok: false, screenshot: shot, steps, account,
+              summary: privacy.issueMessage('form nahi mila (empty-fields)') });
+          }
           const answer = await askWrap(
             `${setup ? '🛠 Setup: ' : ''}🤔 Page par aage ka raasta saaf nahi hai (screenshot dekho):\n` +
-            (btnList ? `Kaunsa button dabaaun? Number ya naam bhejo:\n${btnList}\n` : '') +
-            `"dobara" bhejo to page phir se check karunga.`,
+            (btnList ? `Kaunsa button dabaaun? Number ya naam bhejo:\n${btnList}\n`
+                     : `Page par koi button/form nahi dikha (code: FORM-404).\n`) +
+            `"dobara" bhejo to page phir se check karunga, ya "rukna" bhejo to yahin band kar dunga.`,
             { kind: 'general', buttons: info.buttons.map((b) => b.text) }, { image: shot });
+          if (/^rukna|band karo|stop$/i.test(String(answer || '').trim())) {
+            return finish({ ok: false, screenshot: shot, steps, account,
+              summary: privacy.issueMessage('form nahi mila (empty-fields)') });
+          }
           if (!answer) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
           const num = parseInt(String(answer).trim(), 10);
           const chosen = (!isNaN(num) && info.buttons[num - 1]) ||
@@ -1166,12 +1259,33 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         if (generalAsks < 3) {
           generalAsks++;
           const shot = await shotOf(page);
+          if (setup && askButton && (info.buttons || []).length) {
+            askedAny = true;
+            const chosenBtn = await askButton(info.buttons, info, { image: shot, recheck: true });
+            if (!chosenBtn) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
+            if (chosenBtn.recheck) {
+              stuckRechecks = 0; finishStep();
+              await waitRedirectSettle(page, progress);
+              await dismissPopups(page);
+              continue;
+            }
+            record.button = chosenBtn.text;
+            finishStep(); stuckRechecks = 0;
+            await clickBtn(page, chosenBtn);
+            await waitSettled(page, WAIT_MS);
+            continue;
+          }
           const btnList = (info.buttons || []).map((b, i) => `${i + 1}. ${b.text}`).join('\n');
           const answer = await askWrap(
             `${setup ? '🛠 Setup: ' : ''}🤔 Form bhar diya lekin aage badhne wala button nahi mil raha (screenshot dekho).\n` +
-            (btnList ? `Page par ye button hain, number ya naam bhejo:\n${btnList}\n` : '') +
-            `"dobara" bhejo to phir check karunga, ya batao kya karun:`,
+            (btnList ? `Page par ye button hain, number ya naam bhejo:\n${btnList}\n`
+                     : `Page par koi button nahi dikha (code: BTN-404).\n`) +
+            `"dobara" bhejo to phir check karunga, ya "rukna" bhejo to yahin band kar dunga:`,
             { kind: 'general', buttons: (info.buttons || []).map((b) => b.text) }, { image: shot });
+          if (/^rukna|band karo|stop$/i.test(String(answer || '').trim())) {
+            return finish({ ok: false, screenshot: shot, steps, account,
+              summary: privacy.issueMessage('submit button nahi mila') });
+          }
           if (!answer) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
           const num = parseInt(String(answer).trim(), 10);
           const chosen = (!isNaN(num) && info.buttons[num - 1]) ||

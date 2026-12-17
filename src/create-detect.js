@@ -16,7 +16,15 @@ async function inspectPage(page) {
       const out = [];
       const walk = (root) => {
         root.querySelectorAll(selector).forEach((el) => out.push(el));
-        root.querySelectorAll('*').forEach((el) => { if (el.shadowRoot) walk(el.shadowRoot); });
+        root.querySelectorAll('*').forEach((el) => {
+          if (el.shadowRoot) walk(el.shadowRoot);
+          // Same-origin iframe ke andar ka form/button bhi — kai site
+          // signup iframe me rakhti hain, wahi miss ho jata tha aur
+          // setup me khali list ke saath sirf "dobara" bachta tha.
+          if (el.tagName === 'IFRAME') {
+            try { if (el.contentDocument) walk(el.contentDocument); } catch (_) {}
+          }
+        });
       };
       walk(document);
       return out;
@@ -86,9 +94,12 @@ async function inspectPage(page) {
     const addButton = (el, rawText) => {
       if (!visible(el) || el.disabled) return;
       if (el.classList && el.classList.contains('rc-tile')) return; // grid tiles alag handle hote hain
-      const text = String(rawText || '').replace(/\s+/g, ' ').trim();
-      if (!text || text.length > 80) return;
-      const key = text.toLowerCase();
+      let text = String(rawText || '').replace(/\s+/g, ' ').trim();
+      if (!text) text = '(icon button)';
+      if (text.length > 80) text = text.slice(0, 80);
+      const r0 = el.getBoundingClientRect();
+      const key = text === '(icon button)'
+        ? `icon:${Math.round(r0.x)},${Math.round(r0.y)}` : text.toLowerCase();
       if (seenBtnText.has(key)) return; // ek hi naam ke dohraaye button ek baar
       seenBtnText.add(key);
       const idx = buttons.length;
@@ -98,24 +109,27 @@ async function inspectPage(page) {
     // Asli button/link ke saath role/onclick wale bhi — kai site par
     // "button" asal me div/span hota hai, pehle wahi miss ho jata tha
     // aur setup me khali list ke saath sirf "dobara" bachta tha.
-    collectAll('button, input[type=submit], input[type=button], input[type=image], a[href], a[role=button], [role=button], [role=link], [role=tab], [role=menuitem], [onclick]')
+    collectAll('button, input[type=submit], input[type=button], input[type=image], a[href], a[role=button], [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [onclick], summary, [tabindex]:not([tabindex="-1"])')
       .forEach((el) => {
+        if (el.matches && el.matches('input, select, textarea') &&
+            !/submit|button|image/i.test(el.getAttribute('type') || '')) return;
+        const innerAlt = el.querySelector && el.querySelector('img[alt], svg title');
         const text = el.innerText || el.value || el.getAttribute('aria-label') ||
-          el.getAttribute('title') || el.getAttribute('alt') || '';
-        // Plain links sirf tab, jab wo action jaise lagein (Log in / Sign up...)
-        if (el.tagName === 'A' && el.getAttribute('role') !== 'button' && !el.hasAttribute('onclick') &&
-            !/log ?in|sign ?up|sign ?in|get started|continue|register|next|join|create|start|apply|book|order|buy/i.test(text)) return;
+          el.getAttribute('title') || el.getAttribute('alt') ||
+          (innerAlt && (innerAlt.getAttribute('alt') || innerAlt.textContent)) || '';
+        // Saare clickable options me aayein (setup me admin chunta hai);
+        // action wale upar sort hote hain, plain link neeche.
         addButton(el, text);
       });
     // Cursor-pointer wale div/span/li — bina role/onclick ke bhi site
     // inhe button jaise use karti hai. Chhota text, andar koi aur
     // clickable na ho, tabhi button mano (poora dabba nahi uthana).
-    collectAll('div, span, li, p').forEach((el) => {
+    collectAll('div, span, li, p, section, article, td, label').forEach((el) => {
       const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
-      if (!text || text.length < 2 || text.length > 40) return;
+      if (!text || text.length < 2 || text.length > 80) return;
       if (el.querySelector('input, button, a, select, textarea')) return;
       const r = el.getBoundingClientRect();
-      if (r.height > 90 || r.width > 640) return;
+      if (r.height > 160 || r.width > 1000) return;
       if (getComputedStyle(el).cursor !== 'pointer') return;
       addButton(el, text);
     });
@@ -123,7 +137,7 @@ async function inspectPage(page) {
     // admin ko options me kaam wala button upar dikhe.
     const actionRank = (b) =>
       /sign ?up|register|create( new)? account|get started|join|continue|next|verify|submit|start|log ?in|proceed|apply/i.test(b.text) ? 0
-      : /privacy|terms|cookie|forgot|back|cancel|skip|resend/i.test(b.text) ? 2 : 1;
+      : /privacy|terms|cookie|forgot|back|cancel|skip|resend|about|help|contact|home/i.test(b.text) || b.text === '(icon button)' ? 2 : 1;
     buttons.sort((a, b) => actionRank(a) - actionRank(b));
     // Captcha presence — sirf VISIBLE widget. Multi-step form me captcha
     // baad wale step par hidden pada ho to pehle step par hi solver call
@@ -192,7 +206,11 @@ async function inspectPage(page) {
     // Verify checkbox / math sawal / image grid / checkpoint / blocked /
     // purane accounts list / video verification — sab pehchano taaki
     // engine rukne ke bajaye user se puchh kar aage badh sake.
-    const bodyRaw = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+    let bodyAll = document.body?.innerText || '';
+    document.querySelectorAll('iframe').forEach((f) => {
+      try { bodyAll += ' ' + (f.contentDocument?.body?.innerText || ''); } catch (_) {}
+    });
+    const bodyRaw = bodyAll.replace(/\s+/g, ' ').trim();
     const errText = [...document.querySelectorAll('.err, [role="alert"]')]
       .filter(visible).map((e) => (e.innerText || '').trim()).filter(Boolean).join(' ').slice(0, 300);
     let grid = null;
@@ -306,7 +324,7 @@ function promptFor(field) {
 }
 
 const NEXT_RE = /submit|next|continue|proceed|verify|send otp|get otp|register|sign ?up|log ?in|confirm|done|aage|bhejo|create( new)? account|activate|allow|accept|agree|get started/i;
-const AVOID_RE = /resend|retake|camera|forgot|back|cancel|skip|log ?in karo|sign ?up karo|privacy|terms/i;
+const AVOID_RE = /resend|retake|camera|forgot|back|cancel|skip|log ?in karo|sign ?up karo|privacy|terms|about|help|contact|^home$|\(icon button\)/i;
 function pickButton(buttons) {
   if (!buttons.length) return null;
   const usable = buttons.filter((b) => !AVOID_RE.test(b.text));
@@ -315,7 +333,7 @@ function pickButton(buttons) {
          pool.find((b) => /^(verify|next|continue|submit|sign ?up|confirm|send otp|verify otp|verify and activate|create new account)$/i.test(b.text.trim())) ||
          pool.find((b) => NEXT_RE.test(b.text)) ||
          pool.find((b) => b.type === 'submit') ||
-         pool[0];
+         (pool.length === 1 ? pool[0] : null);
 }
 
 module.exports = { inspectPage, classifyField, promptFor, pickButton };

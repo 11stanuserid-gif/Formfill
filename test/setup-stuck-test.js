@@ -18,6 +18,7 @@ process.env.CREATE_GOTO_TIMEOUT_MS = '4000';
 process.env.CREATE_SETTLE_MS = '800';
 process.env.CREATE_RETRY_DELAY_MS = '200';
 process.env.CREATE_RECHECK_MS = '2500';
+process.env.CREATE_REDIRECT_WAIT_MS = '12000';
 
 let pass = 0, fail = 0;
 function check(name, cond, extra) {
@@ -71,7 +72,7 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/slow-form') {
     // Pehle sirf text, form der se aata hai — bot khud phir check kare.
     return html(`<!doctype html><html><body>
-      <h1>Loading secret-site-text</h1><div id="slot"></div>
+      <h1>Loading... secret-site-text</h1><div id="slot"></div>
       <script>
         setTimeout(() => {
           document.getElementById('slot').innerHTML =
@@ -79,6 +80,33 @@ const server = http.createServer((req, res) => {
             '<label>Email <input type="email" name="email"></label>' +
             '<button type="submit">Sign up</button></form>';
         }, 4500);
+      </script></body></html>`);
+  }
+  if (u.pathname === '/redir1') {
+    return html(`<!doctype html><html><body><h1>Redirecting secret-site-text...</h1>
+      <script>setTimeout(()=>{location.href='/redir2';},1800);</script></body></html>`);
+  }
+  if (u.pathname === '/redir2') {
+    return html(`<!doctype html><html><body><h1>Redirecting, please wait...</h1>
+      <script>setTimeout(()=>{location.href='/join';},1800);</script></body></html>`);
+  }
+  if (u.pathname === '/inner-form') {
+    return html(`<!doctype html><html><body>
+      <form method="POST" action="/signup">
+        <label>Email <input type="email" name="email"></label>
+        <button type="submit">Sign up</button></form></body></html>`);
+  }
+  if (u.pathname === '/iframe') {
+    return html(`<!doctype html><html><body><h1>Welcome secret-site-text</h1>
+      <iframe src="/inner-form" width="600" height="300"></iframe></body></html>`);
+  }
+  if (u.pathname === '/shadow') {
+    return html(`<!doctype html><html><body><h1>Welcome secret-site-text</h1>
+      <div id="host"></div>${FORM}
+      <script>
+        const sh = document.getElementById('host').attachShadow({mode:'open'});
+        sh.innerHTML = '<button style="padding:12px">Join Shadow SecretBtn</button>';
+        sh.querySelector('button').addEventListener('click', showForm);
       </script></body></html>`);
   }
   if (u.pathname === '/never') {
@@ -168,10 +196,11 @@ async function main() {
   check('dheere load par setup khud pura hua', slow.ok === true, slow.summary);
   check('admin ko "dobara" nahi likhna pada', generalAsks === 0, `generalAsks=${generalAsks}`);
   check('bot ne khud phir check kiya (progress me dikha)',
-    progressTexts.some((t) => /khud phir check/.test(t)), progressTexts.join(' | '));
+    progressTexts.some((t) => /khud phir check|redirect\/load ho raha/.test(t)), progressTexts.join(' | '));
 
   // 4) Kuch na mile: 2 auto-recheck ke baad hi poochhe, "dobara" chale.
   let neverAsks = 0;
+  const neverPrompts = [];
   const neverProgress = [];
   const never = await runCreate({
     site: { id: 4, name: 'TestSite', url: `${base}/never`, flow: null },
@@ -180,8 +209,8 @@ async function main() {
     askButton: async (buttons) => buttons[0] || null,
     ask: async (prompt, field) => {
       if (field.kind === 'general') {
-        neverAsks++;
-        return neverAsks === 1 ? 'dobara' : '';
+        neverAsks++; neverPrompts.push(prompt);
+        return 'dobara';
       }
       return 'test';
     },
@@ -190,10 +219,74 @@ async function main() {
   check('poochhne se pehle 2 auto-recheck hue',
     neverProgress.filter((t) => /khud phir check/.test(t)).length >= 2,
     neverProgress.join(' | '));
-  check('"dobara" wala purana rasta chala', neverAsks >= 2, `neverAsks=${neverAsks}`);
+  check('"dobara" wala purana rasta chala', neverAsks >= 1, `neverAsks=${neverAsks}`);
+  check('wahi stuck message baar-baar nahi gaya (max 2)',
+    neverAsks <= 2, `neverAsks=${neverAsks}`);
+  check('stuck prompt me rukna option + FORM-404 code hai',
+    neverPrompts.length > 0 && /rukna/.test(neverPrompts[0]) && /FORM-404/.test(neverPrompts[0]),
+    neverPrompts[0] || '');
+  check('aakhir me FORM-404 summary aaya', /FORM-404/.test(never.summary), never.summary);
+
+  // 5) Redirect chain: "Redirecting" ke beech issue na de, wait karke form pakde.
+  let redirGeneral = 0;
+  const redirProgress = [];
+  const redir = await runCreate({
+    site: { id: 5, name: 'TestSite', url: `${base}/redir1`, flow: null },
+    mode: 'setup',
+    progress: async (t) => { redirProgress.push(t); },
+    askButton: async (buttons) =>
+      buttons.find((b) => /Sign up/.test(b.text)) ||
+      buttons.find((b) => /Join Now/.test(b.text)) || buttons[0] || null,
+    ask: async (prompt, field) => {
+      if (field.kind === 'general') { redirGeneral++; return 'dobara'; }
+      return field.kind === 'email' ? 'redir.test@example.com' : 'test';
+    },
+  });
+  check('redirect chain ke baad setup pura hua', redir.ok === true, redir.summary);
+  check('redirect ke beech "raasta saaf nahi" nahi poochha', redirGeneral === 0,
+    `redirGeneral=${redirGeneral}`);
+  check('redirect wait progress me dikha',
+    redirProgress.some((t) => /redirect\/load ho raha/.test(t)), redirProgress.join(' | '));
+
+  // Replay me bhi redirect wait: recorded flow bina poochhe pura ho.
+  const redirReplay = await runCreate({
+    site: { id: 5, name: 'TestSite', url: `${base}/redir1`, flow: { steps: redir.steps } },
+    mode: 'replay',
+    progress: async () => {},
+    askButton: async () => { throw new Error('replay me button nahi poochhna chahiye'); },
+    ask: async (prompt, field) => (field.kind === 'email' ? 'redir2.test@example.com' : 'test'),
+  });
+  check('replay me redirect wait karke account bana', redirReplay.ok === true, redirReplay.summary);
+
+  // 6) Iframe ke andar form: options/fields milein, setup pura ho.
+  const ifr = await runCreate({
+    site: { id: 6, name: 'TestSite', url: `${base}/iframe`, flow: null },
+    mode: 'setup',
+    progress: async () => {},
+    askButton: async (buttons) => buttons.find((b) => /Sign up/.test(b.text)) || buttons[0] || null,
+    ask: async (prompt, field) => (field.kind === 'email' ? 'iframe.test@example.com' : 'test'),
+  });
+  check('iframe wale form par setup pura hua', ifr.ok === true, ifr.summary);
+
+  // 7) Shadow DOM button: options me aaye, chune to form khule.
+  const shadowOffered = [];
+  const shadow = await runCreate({
+    site: { id: 7, name: 'TestSite', url: `${base}/shadow`, flow: null },
+    mode: 'setup',
+    progress: async () => {},
+    askButton: async (buttons) => {
+      shadowOffered.push(buttons.map((b) => b.text));
+      return buttons.find((b) => /Sign up/.test(b.text)) ||
+        buttons.find((b) => /Join Shadow/.test(b.text)) || buttons[0] || null;
+    },
+    ask: async (prompt, field) => (field.kind === 'email' ? 'shadow.test@example.com' : 'test'),
+  });
+  check('shadow DOM button options me aaya',
+    shadowOffered.flat().some((t) => /Join Shadow/.test(t)), JSON.stringify(shadowOffered));
+  check('shadow DOM wale page par setup pura hua', shadow.ok === true, shadow.summary);
 
   console.log = origLog;
-  const allText = [join.summary, replay.summary, popup.summary, slow.summary, never.summary, ...logs].join('\n');
+  const allText = [join.summary, replay.summary, popup.summary, slow.summary, never.summary, redir.summary, redirReplay.summary, ifr.summary, shadow.summary, ...logs].join('\n');
   check('log/summary me button text nahi gaya', !allText.includes('SecretBtn'));
   check('log/summary me site text nahi gaya', !allText.includes('secret-site-text'));
   check('log/summary me site host nahi gaya', !allText.includes('127.0.0.1'));
