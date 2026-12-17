@@ -187,6 +187,9 @@ function parseSite(row) {
     name: details && details.name ? details.name : privacy.maskedName(row.id),
     url: details && details.url ? details.url : '•••',
     flow,
+    // Kaam karne wala page-load rasta (direct/proxy/mobile) — details
+    // ke saath encrypted hi rehta hai, plain column me kabhi nahi.
+    route: details ? (details.route || (flow && flow.route) || null) : null,
     ready: Boolean(row.ready || (flow && Array.isArray(flow.steps) && flow.steps.length)),
     active: row.active,
     created_by: row.created_by,
@@ -254,7 +257,10 @@ function saveFlow(id, flow) {
   if (site.locked) {
     throw new Error('🔒 Privacy locked hai — pehle admin passphrase de kar unlock karo, tabhi setup save hoga.');
   }
-  const enc = privacy.encryptDetails({ name: site.name, url: site.url, flow });
+  const enc = privacy.encryptDetails({
+    name: site.name, url: site.url, flow,
+    route: (flow && flow.route) || site.route || null,
+  });
   const ready = flow && Array.isArray(flow.steps) && flow.steps.length ? 1 : 0;
   db.getDb().prepare(
     `UPDATE create_sites
@@ -262,6 +268,23 @@ function saveFlow(id, flow) {
          updated_at = datetime('now')
      WHERE id = ?`
   ).run(privacy.maskedName(site.id), enc, ready, Number(id));
+  return getSite(id);
+}
+
+// Kaam karne wala rasta yaad rakho (encrypted details me) taaki agli
+// baar bot seedha wahi rasta pehle try kare. Locked ho to chup-chaap
+// chhod do — rasta yaad na rahe to bot phir se raste try kar lega.
+function saveRoute(id, route) {
+  ensureTables();
+  if (!route || !/^(direct|proxy)-(desktop|mobile)$/.test(String(route))) return null;
+  const site = getSite(id);
+  if (!site || site.locked || site.route === route) return site;
+  const enc = privacy.encryptDetails({
+    name: site.name, url: site.url, flow: site.flow, route,
+  });
+  db.getDb().prepare(
+    `UPDATE create_sites SET details_enc = ?, updated_at = datetime('now') WHERE id = ?`
+  ).run(enc, Number(id));
   return getSite(id);
 }
 
@@ -618,7 +641,7 @@ function createStats() {
 module.exports = {
   ensureTables,
   formFillOn, autoCreateOn, setFormFillOn, setAutoCreateOn,
-  listSites, getSite, addSite, saveFlow, setSiteActive, deleteSite,
+  listSites, getSite, addSite, saveFlow, saveRoute, setSiteActive, deleteSite,
   displayName,
   startRun, finishRun, listRuns, listRunsForUser, managerReport, createStats,
   addStock, stockCount, stockCounts, listStock, takeStock, clearStock,

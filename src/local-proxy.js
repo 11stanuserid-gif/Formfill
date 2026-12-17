@@ -189,7 +189,7 @@ function start(log, opts) {
           // shared pool / AeonProxy, never another user's proxy).
           const r = await connectViaHop(eg, fixedUpstream, host, targetPort, onUpError);
           up = r.socket; leftover = r.leftover;
-          say(`CONNECT ${host}:${targetPort} via user proxy ${fixedUpstream.host}:${fixedUpstream.port}`);
+          say('CONNECT via user proxy');
         } else {
         // AeonProxy FIRST (2026-12-10, user: "Aeonproxy lgao sabke liye"):
         // the 72-hour AeonProxy free tier (taken yesterday) is the real
@@ -200,7 +200,7 @@ function start(log, opts) {
         try {
           const r = await connectViaHop(eg, { host: res.host, port: res.port, auth: res.auth, tls: false }, host, targetPort, onUpError);
           up = r.socket; leftover = r.leftover; connected = true;
-          say(`CONNECT ${host}:${targetPort} via AeonProxy ${res.host}:${res.port}`);
+          say('CONNECT via AeonProxy');
         } catch (e) {
           say(`AeonProxy failed (${(e && e.message || e).toString().split('\n')[0]}) — trying pool proxies`);
           if (up) { try { up.destroy(); } catch (_) {} up = null; }
@@ -211,11 +211,11 @@ function start(log, opts) {
             try {
               const r = await connectViaHop(eg, { host: p.host, port: p.port, auth: null, tls: !!p.tls }, host, targetPort, onUpError);
               up = r.socket; leftover = r.leftover; connected = true;
-              say(`CONNECT ${host}:${targetPort} via pool proxy ${p.host}:${p.port}${p.tls ? ' (TLS)' : ''}`);
+              say(`CONNECT via pool proxy${p.tls ? ' (TLS)' : ''}`);
               break;
             } catch (e) {
               proxyPool.markDead(p);
-              say(`pool proxy ${p.host}:${p.port} failed (${(e && e.message || e).toString().split('\n')[0]}) — marked dead, trying next`);
+              say('pool proxy failed — marked dead, trying next');
               if (up) { try { up.destroy(); } catch (_) {} up = null; }
             }
           }
@@ -241,7 +241,7 @@ function start(log, opts) {
       up.pipe(clientSocket);
       clientSocket.on('close', () => { try { up.destroy(); } catch (_) {} });
     } catch (e) {
-      say(`CONNECT ${host}:${targetPort} failed (${useRes ? 'via residential proxy' : 'via egress proxy'}): ${(e && e.message) || e}`);
+      say(`CONNECT failed (${useRes ? 'via residential proxy' : 'via egress proxy'})`);
       try { clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch (_) {}
       if (up) { try { up.destroy(); } catch (_) {} }
     }

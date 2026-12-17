@@ -71,6 +71,34 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html' });
     return res.end('<!doctype html><html><body></body></html>');
   }
+  if (u.pathname === '/proxy-only') {
+    // Direct (server IP) par band, proxy exit par khula — asal masla.
+    if (req.headers['x-mock-proxy'] !== '1') {
+      res.writeHead(403, { 'Content-Type': 'text/html' });
+      return res.end('<!doctype html><html><body>Access denied secret-site-text</body></html>');
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    return res.end(FORM);
+  }
+  if (u.pathname === '/mobile-only') {
+    // Sirf mobile pehchan + proxy par khula (phone par khulti hai).
+    const mobile = /Mobile/.test(req.headers['user-agent'] || '');
+    if (req.headers['x-mock-proxy'] !== '1' || !mobile) {
+      res.writeHead(403, { 'Content-Type': 'text/html' });
+      return res.end('<!doctype html><html><body>Access denied secret-site-text</body></html>');
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    return res.end(FORM);
+  }
+  if (u.pathname === '/checking') {
+    // Checking wala page, phir khud form par bhejta hai.
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    return res.end('<!doctype html><html><head><meta http-equiv="refresh" content="2;url=/form-page"></head><body>Checking your browser before accessing secret-site-text</body></html>');
+  }
+  if (u.pathname === '/form-page') {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    return res.end(FORM);
+  }
   if (u.pathname === '/blocked') {
     res.writeHead(403, { 'Content-Type': 'text/html' });
     return res.end('<!doctype html><html><body>Access denied secret-site-text</body></html>');
@@ -79,6 +107,41 @@ const server = http.createServer((req, res) => {
   res.end('<!doctype html><html><body>Not here secret-site-text</body></html>');
 });
 server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+
+// Mock Arkose proxy API: payload.url ko apni taraf se (proxy exit jaisa)
+// x-mock-proxy header ke saath kholta hai, outer {body,status,headers} deta hai.
+const proxyServer = http.createServer((req, res) => {
+  let data = '';
+  req.on('data', (d) => { data += d; });
+  req.on('end', async () => {
+    try {
+      const payload = JSON.parse(data || '{}');
+      const headers = { ...(payload.headers || {}), 'x-mock-proxy': '1' };
+      delete headers.host; delete headers['content-length'];
+      let body = payload.body;
+      if (payload.form) {
+        body = new URLSearchParams(payload.form).toString();
+        headers['content-type'] = 'application/x-www-form-urlencoded';
+      }
+      const r = await fetch(payload.url, {
+        method: payload.method || 'GET', headers,
+        body: ['GET', 'HEAD'].includes(payload.method || 'GET') ? undefined : body,
+        redirect: 'manual',
+      });
+      const text = await r.text();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        body: text, status: r.status,
+        headers: { 'content-type': r.headers.get('content-type') || 'text/html' },
+        proxy_ip: '203.0.113.9', country_fallback: false,
+      }));
+    } catch (e) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'mock proxy fail' }));
+    }
+  });
+});
+proxyServer.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
 
 async function main() {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -155,14 +218,62 @@ async function main() {
   const dead = await runSetup('http://127.0.0.1:9/signup');
   check('band site par PAGE-408 code', /code: PAGE-408/.test(dead.summary || ''), dead.summary);
 
+  console.log('— Checking page ke baad form —');
+  const checking = await runSetup(`${base}/checking`);
+  check('checking page ke baad setup pura hua', checking.ok === true, checking.summary);
+
+  // Ab proxy rasta chalu karo (mock Arkose).
+  await new Promise((r) => proxyServer.listen(0, '127.0.0.1', r));
+  config.set('ARKOSE_BASE', `http://127.0.0.1:${proxyServer.address().port}`);
+  config.set('ARKOSE_PROXY_KEY', 'mock-proxy-key');
+
+  console.log('— Direct band, proxy par khula —');
+  const viaProxy = await runSetup(`${base}/proxy-only`);
+  check('proxy raste se setup pura hua', viaProxy.ok === true, viaProxy.summary);
+  check('kaam wala rasta proxy-desktop hai', viaProxy.route === 'proxy-desktop', viaProxy.route);
+  check('try hue raste me direct phir proxy hai',
+    JSON.stringify(viaProxy.routesTried) === JSON.stringify(['direct', 'proxy']),
+    JSON.stringify(viaProxy.routesTried));
+
+  console.log('— Sirf proxy + mobile pehchan par khula —');
+  const viaMobile = await runSetup(`${base}/mobile-only`);
+  check('proxy+mobile se setup pura hua', viaMobile.ok === true, viaMobile.summary);
+  check('kaam wala rasta proxy-mobile hai', viaMobile.route === 'proxy-mobile', viaMobile.route);
+
+  console.log('— Saved rasta seedha pehle —');
+  const savedRun = await runCreate({
+    site: { id: 2, name: 'TestSite', url: `${base}/proxy-only`, flow: null, route: 'proxy-desktop' },
+    mode: 'setup', progress: async () => {},
+    askButton: async (buttons) => buttons[0] || null,
+    ask: async (prompt, field) => (field.kind === 'email' ? 'route.test@example.com' : 'test'),
+  });
+  check('saved raste se setup pura hua', savedRun.ok === true, savedRun.summary);
+  check('direct try hi nahi hua', JSON.stringify(savedRun.routesTried) === JSON.stringify(['proxy']),
+    JSON.stringify(savedRun.routesTried));
+
+  console.log('— Rasta site ke saath encrypted save —');
+  const createSites = require('../src/create-sites');
+  const row = createSites.addSite({ name: 'RouteSecretSite', url: `${base}/proxy-only`, createdBy: 111 });
+  createSites.saveFlow(row.id, { steps: [{ fields: [], button: 'Sign up' }], route: 'proxy-desktop' });
+  check('saved rasta wapas mila', createSites.getSite(row.id).route === 'proxy-desktop');
+  createSites.saveRoute(row.id, 'proxy-mobile');
+  check('rasta badal kar save hua', createSites.getSite(row.id).route === 'proxy-mobile');
+  const dbBytes = Buffer.concat([
+    fs.readFileSync(path.join(tmp, 'formfill.db')),
+    fs.existsSync(path.join(tmp, 'formfill.db-wal')) ? fs.readFileSync(path.join(tmp, 'formfill.db-wal')) : Buffer.alloc(0),
+  ]).toString('latin1');
+  check('DB file me rasta plain nahi hai', !dbBytes.includes('proxy-mobile'));
+  check('DB file me site naam plain nahi hai', !dbBytes.includes('RouteSecretSite'));
+
   console.log = origLog;
-  const allText = [blank.summary, blocked.summary, notFound.summary, dead.summary, ...logs].join('\n');
+  const allText = [blank.summary, blocked.summary, notFound.summary, dead.summary, checking.summary, viaProxy.summary, viaMobile.summary, ...logs].join('\n');
   check('summary/log me site host nahi gaya', !allText.includes('127.0.0.1'));
   check('summary/log me site ka text nahi gaya', !allText.includes('secret-site-text'));
   check('summary/log me URL nahi gaya', !/https?:\/\//.test(allText));
 
   for (const s of sockets) s.destroy();
   server.close();
+  proxyServer.close();
   console.log(`\nPage-load test: ${pass} PASS, ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 }

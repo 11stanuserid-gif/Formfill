@@ -28,6 +28,7 @@ const { randomName, randomDob, formatDobForField, randomUsername, randomPassword
 const emailApi = require('./email-api');
 const privacy = require('./privacy');
 const { normalizeUrl } = require('./create-url');
+const createProxy = require('./create-proxy');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -59,9 +60,12 @@ async function pageContent(page) {
     const fields = [...document.querySelectorAll('input,select,textarea')].filter(vis).length;
     const buttons = [...document.querySelectorAll('button,a,[role="button"]')]
       .filter((e) => vis(e) && (e.innerText || '').trim().length > 1).length;
-    const textLen = (document.body && document.body.innerText || '').trim().length;
-    return { fields, buttons, textLen };
-  }).catch(() => ({ fields: 0, buttons: 0, textLen: 0 }));
+    const text = (document.body && document.body.innerText || '').trim();
+    // Checking wala page (browser check / intezaar) — sirf boolean
+    // bahar jata hai, site ka text kabhi log/message me nahi.
+    const checking = /checking your browser|just a moment|please wait|verifying|security check|ddos|attention required/i.test(text);
+    return { fields, buttons, textLen: text.length, checking };
+  }).catch(() => ({ fields: 0, buttons: 0, textLen: 0, checking: false }));
 }
 
 function setupPage(page) {
@@ -87,6 +91,19 @@ async function loadOnce(page, url) {
     await waitSettled(page, content.textLen >= 3 ? SETTLE_MS : Math.min(SETTLE_MS, 10000));
     content = await pageContent(page);
   }
+  // Checking wala page (browser check) aaya ho to turant fail mat karo:
+  // ruk kar form ka intezaar karo, beech me page khud aage badh sakta
+  // hai (redirect/refresh). Form aa jaye to aage, na aaye to ek reload
+  // de kar phir intezaar — checking aksar dusri baar me khul jata hai.
+  if (!content.fields && content.checking && status < 400) {
+    await waitSettled(page, SETTLE_MS);
+    content = await pageContent(page);
+    if (!content.fields && !content.buttons) {
+      await page.reload({ waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS }).catch(() => {});
+      await waitSettled(page, SETTLE_MS);
+      content = await pageContent(page);
+    }
+  }
   if (content.fields || content.buttons) return;
   if (status === 403) throw new Error('site-blocked-403');
   if (status === 429) throw new Error('security block 429');
@@ -97,42 +114,108 @@ async function loadOnce(page, url) {
   // hissa aage inspect karke sambhalega, yahan fail mat karo.
 }
 
-// 3 koshish, har baar ruk kar aur naya page lekar. Pehli load par
-// naya context bhi (purani atki halat saaf ho jaye); beech wali reload
-// par wahi context rakho taaki session/cookies na tootein.
-async function navigate(context, page, rawUrl, { freshContext = false } = {}) {
+// Page load ke raste (2026-12-17, PAGE-408 dobara): kuch site server
+// IP se khulti hi nahi, phone par khul jati hai. Isliye ek ke baad ek:
+//   direct-desktop -> proxy-desktop -> proxy-mobile -> direct-mobile
+// (proxy = Arkose Telangana/AP rasta, mobile = phone wali pehchan).
+// Jo rasta kaam kare wo site ke saath encrypted save ho jata hai, agli
+// baar bot seedha wahi pehle try karta hai. Har raste ka natija sirf
+// route naam + issue code me log hota hai, site details kahin nahi.
+const ROUTES = [
+  { id: 'direct-desktop', via: 'direct', ua: 'desktop', label: 'direct' },
+  { id: 'proxy-desktop', via: 'proxy', ua: 'desktop', label: 'proxy' },
+  { id: 'proxy-mobile', via: 'proxy', ua: 'mobile', label: 'proxy + mobile pehchan' },
+  { id: 'direct-mobile', via: 'direct', ua: 'mobile', label: 'direct + mobile pehchan' },
+];
+const routeById = (id) => ROUTES.find((r) => r.id === id) || null;
+
+function routeOrder(savedRouteId) {
+  const saved = routeById(savedRouteId);
+  if (!saved) return [...ROUTES];
+  return [saved, ...ROUTES.filter((r) => r.id !== saved.id)];
+}
+
+// Pehli load (freshContext): raste ek-ek karke try karo. Timeout/network
+// par fail ho to ek dusra round bhi (dheemi site kabhi dusri baar khul
+// jati hai); block/khali/link galat par round dobara nahi — wajah pakki
+// hai, sirf rasta badalna kaam karega. Beech wali reload (cooldown ke
+// baad) par wahi context/route rakho taaki session/cookies na tootein.
+async function navigate(context, page, rawUrl, { freshContext = false, savedRoute = null, onRoute = null, tried = null } = {}) {
   const url = normalizeUrl(rawUrl);
-  let lastErr;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      if (attempt > 1) {
-        await sleep(RETRY_DELAY_MS * attempt);
-        if (page) await page.close().catch(() => {});
-        page = null;
-        if (freshContext && context) {
-          await context.close().catch(() => {});
-          context = null;
+  if (!freshContext && context) {
+    // Wahi context, wahi rasta — sirf page dobara kholo (3 koshish).
+    let lastErr;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        if (attempt > 1) {
+          await sleep(RETRY_DELAY_MS * attempt);
+          if (page) await page.close().catch(() => {});
+          page = null;
         }
+        if (!page) page = setupPage(await context.newPage());
+        await loadOnce(page, url);
+        return { context, page, route: null };
+      } catch (e) {
+        lastErr = e;
+        if (page) {
+          const content = await pageContent(page);
+          if (content.fields || content.buttons) return { context, page, route: null };
+        }
+        console.log(`[create] navigation fail (try ${attempt}/3): ${privacy.issueMessage(e && e.message, 'PAGE-408')}`);
       }
-      if (!context) context = await newCreateContext();
-      if (!page) page = setupPage(await context.newPage());
-      await loadOnce(page, url);
-      return { context, page };
-    } catch (e) {
-      lastErr = e;
-      // Goto timeout hua lekin form asal me aa gaya ho to aage badho —
-      // dheemi site par yahi sabse aam wajah hoti hai.
-      if (page) {
-        const content = await pageContent(page);
-        if (content.fields || content.buttons) return { context, page };
-      }
-      console.log(`[create] navigation fail (try ${attempt}/3): ${privacy.issueMessage(e && e.message, 'PAGE-408')}`);
     }
+    if (page) await page.close().catch(() => {});
+    if (context) await context.close().catch(() => {});
+    const err = lastErr || new Error('page load nahi hua');
+    err.pageClosed = true;
+    throw err;
   }
-  // Fail par page/context band karke do taaki caller finally me
-  // dobara band karne ki koshish me na atke; error issue-code wala hai.
-  if (page) await page.close().catch(() => {});
-  if (context) await context.close().catch(() => {});
+
+  const proxyReady = createProxy.proxyConfig().configured;
+  const order = routeOrder(savedRoute);
+  let lastErr = null;
+  for (let round = 1; round <= 2; round++) {
+    for (const route of order) {
+      if (route.via === 'proxy' && !proxyReady) {
+        if (round === 1 && tried && !tried.includes(`${route.label} (skip — proxy key set nahi)`)) {
+          tried.push(`${route.label} (skip — proxy key set nahi)`);
+        }
+        continue;
+      }
+      if (tried && !tried.includes(route.label)) tried.push(route.label);
+      if (onRoute) {
+        try { await onRoute(route, round); } catch (_) {}
+      }
+      let ctx = null;
+      let pg = null;
+      try {
+        ctx = await newCreateContext(route);
+        pg = setupPage(await ctx.newPage());
+        await loadOnce(pg, url);
+        console.log(`[create] route ${route.id} kaam kar gaya`);
+        return { context: ctx, page: pg, route: route.id };
+      } catch (e) {
+        lastErr = e;
+        // Goto timeout hua lekin form asal me aa gaya ho to aage badho.
+        if (pg) {
+          const content = await pageContent(pg);
+          if (content.fields || content.buttons) {
+            console.log(`[create] route ${route.id} kaam kar gaya (form der se aaya)`);
+            return { context: ctx, page: pg, route: route.id };
+          }
+        }
+        console.log(`[create] route ${route.id} fail: ${privacy.issueMessage(e && e.message, 'PAGE-408')}`);
+        if (pg) await pg.close().catch(() => {});
+        if (ctx) await ctx.close().catch(() => {});
+        // Browser hi band/missing ho to raste badalne se kuch nahi hoga.
+        if (e && e.chromium) { e.pageClosed = true; throw e; }
+      }
+      await sleep(RETRY_DELAY_MS);
+    }
+    // Dusra round sirf timeout/network par — block/khali/link par nahi.
+    const code = privacy.issueFor(lastErr && lastErr.message, 'PAGE-408').code;
+    if (code !== 'PAGE-408') break;
+  }
   const err = lastErr || new Error('page load nahi hua');
   err.pageClosed = true;
   throw err;
@@ -208,9 +291,11 @@ function solveMath(text) {
 const isHumanCheckbox = (field) =>
   field.kind === 'checkbox' && /verify you are human|i'?m not a robot|not a robot|human/i.test(`${field.label} ${field.name}`);
 
-// Desktop context, FormFill ke shared browser par (API mode me remote,
-// local mode me isi machine ka Chromium). Har run ka alag context.
-async function newCreateContext() {
+// Context route ke hisaab se: desktop ya mobile (phone wali) pehchan,
+// aur proxy route par har request Arkose proxy API se. FormFill ke
+// shared browser par (API mode me remote, local mode me isi machine ka
+// Chromium). Har run ka alag context.
+async function newCreateContext(route) {
   if (chromiumMod.chromiumDisabled()) {
     throw chromiumMod.chromiumError(
       '🌐 Browser band hai (admin ne Chromium OFF kiya hai). Auto Create ke liye browser chahiye — admin panel se Browser ON karo.',
@@ -218,7 +303,18 @@ async function newCreateContext() {
   }
   const browser = await chromiumMod.getSharedBrowser();
   const major = String(browser.version() || '131').split('.')[0] || '131';
-  const context = await browser.newContext({
+  const mobile = route && route.ua === 'mobile';
+  const context = await browser.newContext(mobile ? {
+    viewport: { width: 412, height: 915 },
+    screen: { width: 412, height: 915 },
+    deviceScaleFactor: 2.625,
+    isMobile: true,
+    hasTouch: true,
+    userAgent: `Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Mobile Safari/537.36`,
+    locale: 'en-IN',
+    timezoneId: 'Asia/Kolkata',
+    colorScheme: 'light',
+  } : {
     viewport: { width: 1600, height: 900 },
     screen: { width: 1600, height: 900 },
     deviceScaleFactor: 1,
@@ -231,18 +327,25 @@ async function newCreateContext() {
   });
   // Bhari media/font load mat karo — dheemi site par form jaldi aaye.
   // Photo/script nahi roke: grid screenshot aur page ka kaam unse hai.
-  await context.route('**/*', (route) => {
-    const type = route.request().resourceType();
-    if (type === 'media' || type === 'font') return route.abort().catch(() => {});
-    return route.continue().catch(() => {});
+  // Proxy route par baaki har request Arkose proxy se jayegi.
+  const proxySession = route && route.via === 'proxy'
+    ? createProxy.createProxySession() : null;
+  await context.route('**/*', async (r) => {
+    const type = r.request().resourceType();
+    if (type === 'media' || type === 'font') return r.abort().catch(() => {});
+    if (proxySession) {
+      const handled = await proxySession.handle(r, context).catch(() => false);
+      if (handled) return;
+    }
+    return r.continue().catch(() => {});
   }).catch(() => {});
   try { await context.addInitScript(antiblock.stealthInitScript()); } catch (_) {}
-  await context.addInitScript(() => {
+  await context.addInitScript((isMobile) => {
     Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
     Object.defineProperty(navigator, 'languages', { get: () => ['en-IN', 'en'] });
-    Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
+    Object.defineProperty(navigator, 'platform', { get: () => (isMobile ? 'Linux armv8l' : 'Win32') });
     if (!window.chrome) window.chrome = { runtime: {} };
-  }).catch(() => {});
+  }, mobile).catch(() => {});
   return context;
 }
 
@@ -341,8 +444,14 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
   const rawProgress = progress;
   progress = async (text) => rawProgress(
     manual ? privacy.scrubSensitive(text, sensitiveValues) : privacy.scrubSensitive(text, []));
+  // Kaunsa rasta kaam kiya / kaun se try hue — caller site ke saath
+  // encrypted save karega, setup fail par admin ko batayega.
+  let usedRoute = null;
+  const routesTried = [];
   const finish = (obj) => ({
     ...obj,
+    route: usedRoute,
+    routesTried: [...routesTried],
     summary: obj.summary
       ? privacy.scrubSensitive(obj.summary, sensitiveValues)
       : obj.summary,
@@ -632,7 +741,18 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       : manual
         ? `✍️ Manual Account — ${site.name} ka page khol raha hoon. Jo detail page mangega, ek-ek karke tumse poochhunga...`
         : `🌐 ${site.name} par account bana raha hoon...`);
-    ({ context, page } = await navigate(null, null, site.url, { freshContext: true }));
+    const nav = await navigate(null, null, site.url, {
+      freshContext: true,
+      savedRoute: site.route || (site.flow && site.flow.route) || null,
+      tried: routesTried,
+      onRoute: async (route, round) => {
+        if (route.id === 'direct-desktop' && round === 1) return; // pehla aam rasta, shor nahi
+        await progress(route.via === 'proxy'
+          ? `🔀 Page direct nahi khula — proxy raste se khol raha hoon${route.ua === 'mobile' ? ' (mobile pehchan ke saath)' : ''}...`
+          : `📱 Page abhi nahi khula — mobile pehchan se khol raha hoon...`);
+      },
+    });
+    context = nav.context; page = nav.page; usedRoute = nav.route;
 
     let gridAsks = 0;
     let generalAsks = 0;
@@ -958,7 +1078,8 @@ async function runCreate(opts) {
   // Replay me transport fail (kuch manga hi nahi) to ek baar fresh
   // context se dobara — point sirf final result par ek baar katega.
   try { await opts.progress('🔁 Page/IP par dikkat aayi, khud dobara try kar raha hoon (point sirf ek baar katega)...'); } catch (_) {}
-  const second = await runAttempt(opts);
+  const second = await runAttempt(first.route
+    ? { ...opts, site: { ...opts.site, route: first.route } } : opts);
   return { ...second, retried: true };
 }
 

@@ -207,7 +207,7 @@ function setupCreate(bot, deps) {
       const acc = result.account || {};
       if (mode === 'setup') {
         if (result.ok && result.steps && result.steps.length) {
-          createSites.saveFlow(site.id, { steps: result.steps, savedAt: new Date().toISOString() });
+          createSites.saveFlow(site.id, { steps: result.steps, route: result.route || null, savedAt: new Date().toISOString() });
           await ctx.reply(
             `✅ Setup ho gaya! "${dn(site, 'admin')}" ka poora flow yaad kar liya (${result.steps.length} steps).\n\n` +
             `Ab Auto Create ON karke user ko button dikha sakte ho — agli baar se bot bina poochhe account banayega.\n\n` +
@@ -224,8 +224,10 @@ function setupCreate(bot, deps) {
               : code === 'PAGE-408' || code === 'PAGE-204'
                 ? 'Site phone ke browser me khul rahi hai to thodi der baad dobara setup try karo; na khule to link check karo.'
                 : 'Dobara setup try karo.';
+          const triedLine = result.routesTried && result.routesTried.length
+            ? `\n🧭 Try hue raste: ${result.routesTried.join(' → ')}` : '';
           await ctx.reply(
-            `${result.summary}\n\n⚠️ Setup pura nahi hua, flow save nahi kiya. ${hint}`,
+            `${result.summary}${triedLine}\n\n⚠️ Setup pura nahi hua, flow save nahi kiya. ${hint}`,
             mainMenuKeyboard());
         }
         if (result.screenshot && !privacy.privacyOn()) {
@@ -235,6 +237,7 @@ function setupCreate(bot, deps) {
       }
       // Replay
       if (result.ok) {
+        if (result.route) createSites.saveRoute(site.id, result.route);
         // 1 point success par (admin exempt). Fail par point nahi kat-ta.
         if (!isAdminUser(userId)) db.addPoints(userId, -1);
         createSites.finishRun(runId, {
@@ -820,6 +823,7 @@ function setupCreate(bot, deps) {
         }
         const acc = (result && result.account) || {};
         if (result && result.ok) {
+          if (result.route) createSites.saveRoute(site.id, result.route);
           if (!isAdminUser(userId)) db.addPoints(userId, -1);
           createSites.finishRun(runId, { status: 'success', username: acc.username, email: acc.email });
           done.push({ n: i, name: acc.name || '', username: acc.username || '', email: acc.email || '', password: acc.password || '' });
@@ -1169,6 +1173,7 @@ function setupCreate(bot, deps) {
           result = { ok: false, summary: privacy.issueMessage(e && e.message), account: {} };
         }
         const acc = (result && result.account) || {};
+        if (result && result.ok && result.route) createSites.saveRoute(site.id, result.route);
         if (result && result.ok && acc.password) {
           createSites.addStock(site.id, {
             name: acc.name, username: acc.username, email: acc.email,
