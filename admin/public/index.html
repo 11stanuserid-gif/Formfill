@@ -487,6 +487,22 @@
         <div class="settings-row"><div><div class="key">Halat</div><div class="val" id="cr-stats">—</div></div></div>
       </div>
       <div class="card">
+        <h3>🔒 Privacy Encryption</h3>
+        <p class="hint">Site ka naam, signup link aur setup flow DB me encrypted rehte hain — plain text kahin save nahi hota. Passphrase set hone ke baad bot restart par details locked rahengi, passphrase de kar unlock karna hoga. Privacy ON par yahan, Telegram admin panel aur hisaab me site naam masked (Site-1) dikhega. <b>Passphrase bhool gaye to site details wapas nahi milengi.</b> Sach wali baat: isse aam halat me server par kaam karne wale ko site details nahi dikhenge, lekin server ka malik chahe to code badal sakta hai — ye poori guarantee nahi hai, majboot parat hai.</p>
+        <div class="settings-row"><div><div class="key">🔒 Privacy Mode</div><div class="val" id="cr-privacy-status">—</div></div><button class="btn btn-secondary btn-small" id="cr-privacy-btn">—</button></div>
+        <div class="settings-row"><div><div class="key">🔑 Passphrase / Lock</div><div class="val" id="cr-privacy-lock-status">—</div></div></div>
+        <div class="form-grid">
+          <div><label for="cr-privacy-pass">Passphrase (set / unlock ke liye)</label><input type="password" id="cr-privacy-pass" placeholder="Lamba passphrase dalo" autocomplete="off"></div>
+          <div><label for="cr-privacy-new">Naya passphrase (badalne ke liye)</label><input type="password" id="cr-privacy-new" placeholder="Sirf badalte samay" autocomplete="off"></div>
+        </div>
+        <div class="btn-row">
+          <button class="btn" id="cr-privacy-set-btn">🔑 Passphrase Set Karo</button>
+          <button class="btn btn-secondary" id="cr-privacy-unlock-btn">🔓 Unlock Karo</button>
+          <button class="btn btn-secondary" id="cr-privacy-lock-btn">🔒 Lock Karo</button>
+          <button class="btn btn-secondary" id="cr-privacy-change-btn">🔑 Passphrase Badlo</button>
+        </div>
+      </div>
+      <div class="card">
         <h3>🌐 Sites</h3>
         <div id="cr-sites">Loading…</div>
         <h3 style="margin-top:16px;">➕ Site Add Karo</h3>

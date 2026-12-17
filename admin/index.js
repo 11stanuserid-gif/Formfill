@@ -14,6 +14,7 @@ const db = require('../src/db');
 const config = require('../src/config');
 const license = require('../src/license');
 const createSites = require('../src/create-sites');
+const privacy = require('../src/privacy');
 const emailApi = require('../src/email-api');
 
 const sessions = new Map(); // token -> expiresAt
@@ -862,12 +863,20 @@ function createAdminApp() {
   // hai, button admin chunta hai) — website se site add/active/delete aur
   // sab setting hoti hai.
   function createPayload() {
+    const maskSite = privacy.privacyOn();
     return {
       ok: true,
       stats: createSites.createStats(),
+      // Privacy: site naam/link website par bhi masked jab Privacy ON
+      // ho ya details locked hon. Passphrase kabhi jawab me nahi jata.
+      privacy: privacy.status(),
       sites: createSites.listSites(false).map((s) => ({
-        id: s.id, name: s.name, url: s.url, active: s.active,
-        ready: s.ready, steps: s.ready ? s.flow.steps.length : 0,
+        id: s.id,
+        name: createSites.displayName(s, 'admin'),
+        url: maskSite || s.locked ? '•••' : s.url,
+        active: s.active,
+        ready: s.ready, locked: Boolean(s.locked),
+        steps: s.ready && s.flow ? s.flow.steps.length : 0,
         created_at: s.created_at, updated_at: s.updated_at,
       })),
       email: emailApi.emailApiStatus(),
@@ -887,8 +896,13 @@ function createAdminApp() {
     let changed = false;
     if (typeof body.form_fill_on === 'boolean') { createSites.setFormFillOn(body.form_fill_on); changed = true; }
     if (typeof body.auto_create_on === 'boolean') { createSites.setAutoCreateOn(body.auto_create_on); changed = true; }
+    if (typeof body.privacy_on === 'boolean') {
+      const r = privacy.setPrivacyOn(body.privacy_on);
+      if (!r.ok) return res.status(400).json({ ok: false, error: r.error });
+      changed = true;
+    }
     if (!changed) return res.status(400).json({ ok: false, error: 'Koi toggle bheja hi nahi.' });
-    console.log(`[admin-web] mode toggles: formFill=${createSites.formFillOn()} autoCreate=${createSites.autoCreateOn()}`);
+    console.log(`[admin-web] mode toggles: formFill=${createSites.formFillOn()} autoCreate=${createSites.autoCreateOn()} privacy=${privacy.privacyOn()}`);
     return res.json(createPayload());
   });
   api.post('/create/sites', (req, res) => {
@@ -896,9 +910,15 @@ function createAdminApp() {
     const url = String((req.body && req.body.url) || '').trim();
     if (!name || name.length > 60) return res.status(400).json({ ok: false, error: 'Site ka naam dalo (60 character tak).' });
     if (!/^https?:\/\/.+/.test(url)) return res.status(400).json({ ok: false, error: 'Sahi signup link dalo (https:// se shuru).' });
-    const site = createSites.addSite({ name, url, createdBy: null });
-    console.log(`[admin-web] create site added: ${site.name} (setup Telegram se hoga)`);
-    return res.json({ ...createPayload(), site: { id: site.id, name: site.name, url: site.url } });
+    let site;
+    try {
+      site = createSites.addSite({ name, url, createdBy: null });
+    } catch (e) {
+      return res.status(400).json({ ok: false, error: String((e && e.message) || e) });
+    }
+    // Log me site naam/link kabhi nahi (privacy encryption).
+    console.log(`[admin-web] create site added: ${createSites.displayName(site, 'admin')} (details encrypted, setup Telegram se hoga)`);
+    return res.json({ ...createPayload(), site: { id: site.id, name: createSites.displayName(site, 'admin') } });
   });
   api.post('/create/sites/:id/active', (req, res) => {
     if (typeof (req.body && req.body.active) !== 'boolean') {
@@ -935,6 +955,24 @@ function createAdminApp() {
     console.log('[admin-web] email API settings updated from web panel (key masked)');
     return res.json(createPayload());
   });
+  // Privacy Encryption: passphrase set/unlock/lock/badlo. Passphrase
+  // jawab ya log me kabhi nahi jata.
+  api.post('/create/privacy', (req, res) => {
+    const body = req.body || {};
+    const action = String(body.action || '');
+    let r;
+    if (action === 'set') r = privacy.setPassphrase(String(body.passphrase || ''));
+    else if (action === 'unlock') r = privacy.unlock(String(body.passphrase || ''));
+    else if (action === 'lock') r = privacy.lock();
+    else if (action === 'change') {
+      r = privacy.changePassphrase(String(body.old_passphrase || ''), String(body.new_passphrase || ''));
+    } else {
+      return res.status(400).json({ ok: false, error: 'action galat hai (set/unlock/lock/change).' });
+    }
+    if (!r.ok) return res.status(400).json({ ok: false, error: r.error });
+    console.log(`[admin-web] privacy ${action} ho gaya (on=${privacy.privacyOn()} unlocked=${privacy.isUnlocked()})`);
+    return res.json(createPayload());
+  });
   api.post('/create/email/test', async (req, res) => {
     const r = await emailApi.testEmailApi();
     return res.json(r);
@@ -969,7 +1007,7 @@ function createAdminApp() {
     if (!added) {
       return res.status(400).json({ ok: false, error: 'Koi account nahi dala. Format: username | email | password (har line me ek).' });
     }
-    console.log(`[admin-web] stock manual add: ${added} account "${site.name}" me (password masked)`);
+    console.log(`[admin-web] stock manual add: ${added} account "${createSites.displayName(site, 'admin')}" me (password masked)`);
     return res.json({ ...createPayload(), added, skipped });
   });
   api.post('/create/stock/clear', (req, res) => {
@@ -977,7 +1015,7 @@ function createAdminApp() {
     const site = createSites.getSite(siteId);
     if (!site) return res.status(404).json({ ok: false, error: 'Site nahi mili.' });
     const removed = createSites.clearStock(site.id);
-    console.log(`[admin-web] stock clear: "${site.name}" se ${removed} account mite`);
+    console.log(`[admin-web] stock clear: "${createSites.displayName(site, 'admin')}" se ${removed} account mite`);
     return res.json({ ...createPayload(), removed });
   });
 

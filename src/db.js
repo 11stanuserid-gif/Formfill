@@ -13,6 +13,8 @@ function getDb() {
   if (db) return db;
   db = new DatabaseSync(DB_PATH);
   db.exec('PRAGMA journal_mode = WAL;');
+  // Mita hua plain text DB file me bacha na rahe (privacy encryption).
+  db.exec('PRAGMA secure_delete = ON;');
   db.exec(`
     CREATE TABLE IF NOT EXISTS forms (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

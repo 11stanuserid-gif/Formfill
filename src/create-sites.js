@@ -12,6 +12,7 @@
 // bhi wahi se padhta hai (src/email-api.js).
 const crypto = require('crypto');
 const db = require('./db');
+const privacy = require('./privacy');
 
 function ensureTables() {
   db.getDb().exec(`
@@ -37,6 +38,14 @@ function ensureTables() {
       finished_at TEXT
     );
   `);
+  // Privacy Encryption (2026-12-17): site naam/URL/flow details_enc me
+  // AES-256-GCM encrypted rehte hain (src/privacy.js). name/url column
+  // me sirf masked placeholder (Site-<id> / •••) rehta hai, flow_json
+  // khaali rehta hai — plain details DB me kahin nahi.
+  const siteCols = db.getDb().prepare('PRAGMA table_info(create_sites)').all().map((c) => c.name);
+  if (!siteCols.includes('details_enc')) db.getDb().exec('ALTER TABLE create_sites ADD COLUMN details_enc TEXT');
+  if (!siteCols.includes('ready')) db.getDb().exec('ALTER TABLE create_sites ADD COLUMN ready INTEGER NOT NULL DEFAULT 0');
+  migratePlainSites();
   // Bulk + manager tag (2026-12-17): purani DB me column jodo.
   const cols = db.getDb().prepare('PRAGMA table_info(create_runs)').all().map((c) => c.name);
   if (!cols.includes('manager')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN manager TEXT');
@@ -124,11 +133,78 @@ function setAutoCreateOn(on) {
 }
 
 // --- Sites --------------------------------------------------------------
-function parseFlow(row) {
+// Purani plain site details ko encrypt karke plain hata do. Passphrase
+// set hone se pehle ye local key se hota hai; passphrase set hone ke
+// baad nayi site pehle se encrypted save hoti hai, isliye yahan kuch
+// bachta hi nahi. Locked halat me plain mile to chhuo mat (key nahi
+// hai) — unlock ke baad agle ensureTables par ho jayega.
+let plainMigrated = false;
+function migratePlainSites() {
+  if (plainMigrated) return;
+  const d = db.getDb();
+  const rows = d.prepare(
+    `SELECT * FROM create_sites
+     WHERE details_enc IS NULL AND (url LIKE 'http%' OR flow_json IS NOT NULL)`
+  ).all();
+  if (!rows.length) { plainMigrated = true; return; }
+  if (!privacy.isUnlocked()) return; // unlock ke baad dobara try hoga
+  const upd = d.prepare(
+    `UPDATE create_sites
+     SET name = ?, url = '•••', flow_json = NULL, details_enc = ?, ready = ?
+     WHERE id = ?`);
+  for (const row of rows) {
+    let flow = null;
+    try { flow = row.flow_json ? JSON.parse(row.flow_json) : null; } catch (_) { flow = null; }
+    const ready = flow && Array.isArray(flow.steps) && flow.steps.length ? 1 : 0;
+    upd.run(privacy.maskedName(row.id),
+      privacy.encryptDetails({ name: row.name, url: row.url, flow }), ready, row.id);
+  }
+  plainMigrated = true;
+  // Plain text DB file/WAL me bacha na rahe.
+  try {
+    d.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    d.exec('VACUUM;');
+  } catch (_) {}
+  console.log(`[privacy] ${rows.length} purani site details encrypted kar di, plain hata diya`);
+}
+
+// DB row -> site object. Details encrypted hain: unlock ho to asli
+// naam/URL/flow milega, locked ho to sirf masked label (Site-<id>),
+// URL ••• aur flow nahi — run tab tak nahi chal sakta.
+function parseSite(row) {
   if (!row) return null;
-  let flow = null;
-  try { flow = row.flow_json ? JSON.parse(row.flow_json) : null; } catch (_) { flow = null; }
-  return { ...row, flow, ready: Boolean(flow && Array.isArray(flow.steps) && flow.steps.length) };
+  const details = row.details_enc ? privacy.decryptDetails(row.details_enc) : null;
+  const locked = Boolean(row.details_enc && !details);
+  const flow = details ? details.flow || null : null;
+  return {
+    id: row.id,
+    name: details && details.name ? details.name : privacy.maskedName(row.id),
+    url: details && details.url ? details.url : '•••',
+    flow,
+    ready: Boolean(row.ready || (flow && Array.isArray(flow.steps) && flow.steps.length)),
+    active: row.active,
+    created_by: row.created_by,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    locked,
+  };
+}
+
+// Dikhane wala naam: user apni chuni site ka asli naam dekh sakta hai.
+// Admin panel/website/hisaab/log me Privacy Mode ON ho (ya locked ho)
+// to sirf masked label dikhega.
+function displayName(site, audience) {
+  if (!site) return '(site delete)';
+  if (audience === 'user' && !site.locked) return site.name;
+  if (privacy.privacyOn() || site.locked) return privacy.maskedName(site.id);
+  return site.name;
+}
+
+// Site id -> dikhane wala naam (hisaab/report ke liye).
+function siteNameMap(audience) {
+  const map = new Map();
+  for (const s of listSites(false)) map.set(s.id, displayName(s, audience));
+  return map;
 }
 
 function listSites(activeOnly = false) {
@@ -136,20 +212,29 @@ function listSites(activeOnly = false) {
   const rows = activeOnly
     ? db.getDb().prepare('SELECT * FROM create_sites WHERE active = 1 ORDER BY id').all()
     : db.getDb().prepare('SELECT * FROM create_sites ORDER BY id').all();
-  return rows.map(parseFlow);
+  return rows.map(parseSite);
 }
 
 function getSite(id) {
   ensureTables();
   const row = db.getDb().prepare('SELECT * FROM create_sites WHERE id = ?').get(Number(id));
-  return parseFlow(row || null);
+  return parseSite(row || null);
 }
 
 function addSite({ name, url, createdBy }) {
   ensureTables();
-  const r = db.getDb().prepare(
-    'INSERT INTO create_sites (name, url, created_by) VALUES (?, ?, ?)'
-  ).run(String(name).trim(), String(url).trim(), createdBy || null);
+  // Details hamesha encrypted save hoti hain, Privacy Mode OFF ho tab
+  // bhi. Locked ho to encryptDetails saaf error dega — plain save
+  // karne ka koi rasta nahi hai.
+  const enc = privacy.encryptDetails({
+    name: String(name).trim(), url: String(url).trim(), flow: null,
+  });
+  const d = db.getDb();
+  const r = d.prepare(
+    "INSERT INTO create_sites (name, url, details_enc, ready, created_by) VALUES ('🔒 Site', '•••', ?, 0, ?)"
+  ).run(enc, createdBy || null);
+  d.prepare('UPDATE create_sites SET name = ? WHERE id = ?')
+    .run(privacy.maskedName(r.lastInsertRowid), r.lastInsertRowid);
   return getSite(r.lastInsertRowid);
 }
 
@@ -158,9 +243,19 @@ function addSite({ name, url, createdBy }) {
 // sirf fixed text/select value rehti hai jo admin ne chuni thi).
 function saveFlow(id, flow) {
   ensureTables();
+  const site = getSite(id);
+  if (!site) return null;
+  if (site.locked) {
+    throw new Error('🔒 Privacy locked hai — pehle admin passphrase de kar unlock karo, tabhi setup save hoga.');
+  }
+  const enc = privacy.encryptDetails({ name: site.name, url: site.url, flow });
+  const ready = flow && Array.isArray(flow.steps) && flow.steps.length ? 1 : 0;
   db.getDb().prepare(
-    "UPDATE create_sites SET flow_json = ?, updated_at = datetime('now') WHERE id = ?"
-  ).run(JSON.stringify(flow), Number(id));
+    `UPDATE create_sites
+     SET name = ?, url = '•••', flow_json = NULL, details_enc = ?, ready = ?,
+         updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(privacy.maskedName(site.id), enc, ready, Number(id));
   return getSite(id);
 }
 
@@ -194,41 +289,73 @@ function startRun(siteId, userId, opts = {}) {
 
 function finishRun(id, { status, username, email, error }) {
   ensureTables();
+  // Error me site naam/URL aa sakta hai (page text, navigation error) —
+  // hisaab me plain kabhi save nahi hoga, scrub karke rakho.
+  let cleanError = null;
+  if (error) {
+    const run = db.getDb().prepare('SELECT site_id FROM create_runs WHERE id = ?').get(Number(id));
+    const site = run && run.site_id ? getSite(run.site_id) : null;
+    cleanError = privacy.scrub(String(error), site && !site.locked ? site : null).slice(0, 300);
+  }
   db.getDb().prepare(
     "UPDATE create_runs SET status = ?, username = ?, email = ?, error = ?, finished_at = datetime('now') WHERE id = ?"
-  ).run(status, username || null, email || null, error ? String(error).slice(0, 300) : null, Number(id));
+  ).run(status, username || null, email || null, cleanError, Number(id));
 }
 
 function listRuns(limit = 20) {
   ensureTables();
+  const names = siteNameMap('admin');
+  const showUrl = !privacy.privacyOn() && privacy.isUnlocked();
+  const urls = new Map(listSites(false).map((s) => [s.id, s.url]));
   return db.getDb().prepare(
-    `SELECT r.*, s.name AS site_name, s.url AS site_url,
-            u.username AS tg_username, u.first_name AS tg_name
+    `SELECT r.*, u.username AS tg_username, u.first_name AS tg_name
      FROM create_runs r
-     LEFT JOIN create_sites s ON s.id = r.site_id
      LEFT JOIN users u ON u.telegram_id = r.user_telegram_id
      ORDER BY r.id DESC LIMIT ?`
-  ).all(Math.min(200, Math.max(1, Number(limit) || 20)));
+  ).all(Math.min(200, Math.max(1, Number(limit) || 20))).map((r) => ({
+    ...r,
+    site_name: r.site_id ? (names.get(r.site_id) || privacy.maskedName(r.site_id)) : null,
+    site_url: showUrl && r.site_id ? (urls.get(r.site_id) || null) : null,
+    error: r.error ? privacy.scrub(r.error, null) : r.error,
+  }));
+}
+
+// Ek user ka apna hisaab — sirf usi user ke run, dusre ke kabhi nahi.
+function listRunsForUser(userId, limit = 20) {
+  ensureTables();
+  const names = siteNameMap('user');
+  return db.getDb().prepare(
+    `SELECT * FROM create_runs WHERE user_telegram_id = ?
+     ORDER BY id DESC LIMIT ?`
+  ).all(Number(userId), Math.min(200, Math.max(1, Number(limit) || 20))).map((r) => ({
+    ...r,
+    site_name: r.site_id ? (names.get(r.site_id) || privacy.maskedName(r.site_id)) : null,
+    error: r.error ? privacy.scrub(r.error, null) : r.error,
+  }));
 }
 
 // Manager-wise report: kis manager ko kul kitne safal account mile,
 // kaunsi site par, aakhri kab. Password yahan bhi nahi hota.
 function managerReport(limit = 50) {
   ensureTables();
+  const names = siteNameMap('admin');
   return db.getDb().prepare(
     `SELECT COALESCE(NULLIF(TRIM(manager), ''), '(bina manager)') AS manager,
             COUNT(*) AS total,
             SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS ok,
             SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
-            GROUP_CONCAT(DISTINCT s.name) AS sites,
+            GROUP_CONCAT(DISTINCT r.site_id) AS site_ids,
             MAX(r.created_at) AS last_at
      FROM create_runs r
-     LEFT JOIN create_sites s ON s.id = r.site_id
      WHERE COALESCE(r.mode, '') != 'stockfill'
      GROUP BY COALESCE(NULLIF(TRIM(manager), ''), '(bina manager)')
      ORDER BY ok DESC, total DESC
      LIMIT ?`
-  ).all(Math.min(200, Math.max(1, Number(limit) || 50)));
+  ).all(Math.min(200, Math.max(1, Number(limit) || 50))).map((r) => ({
+    ...r,
+    sites: String(r.site_ids || '').split(',').filter(Boolean)
+      .map((id) => names.get(Number(id)) || privacy.maskedName(Number(id))).join(', ') || null,
+  }));
 }
 
 // --- Ready Account Stock -------------------------------------------------
@@ -262,15 +389,23 @@ function stockCount(siteId) {
 // Site-wise stock ginti (har site, stock 0 ho tab bhi).
 function stockCounts() {
   ensureTables();
+  const names = siteNameMap('admin');
+  const showUrl = !privacy.privacyOn() && privacy.isUnlocked();
+  const urls = new Map(listSites(false).map((s) => [s.id, s.url]));
   return db.getDb().prepare(
-    `SELECT s.id AS site_id, s.name AS site_name, s.active, s.url,
+    `SELECT s.id AS site_id, s.active,
             SUM(CASE WHEN st.status = 'available' THEN 1 ELSE 0 END) AS available,
             SUM(CASE WHEN st.status = 'given' THEN 1 ELSE 0 END) AS given
      FROM create_sites s
      LEFT JOIN create_stock st ON st.site_id = s.id
      GROUP BY s.id
      ORDER BY s.id`
-  ).all().map((r) => ({ ...r, available: r.available || 0, given: r.given || 0 }));
+  ).all().map((r) => ({
+    ...r,
+    site_name: names.get(r.site_id) || privacy.maskedName(r.site_id),
+    url: showUrl ? (urls.get(r.site_id) || null) : null,
+    available: r.available || 0, given: r.given || 0,
+  }));
 }
 
 // Admin list — password hamesha masked, poora kabhi nahi.
@@ -282,12 +417,16 @@ function listStock(siteId, limit = 30) {
        FROM create_stock WHERE site_id = ? AND status = 'available'
        ORDER BY id LIMIT ?`).all(Number(siteId), Math.min(200, Math.max(1, Number(limit) || 30)))
     : db.getDb().prepare(
-      `SELECT st.id, st.site_id, st.name, st.username, st.email, st.source, st.created_at,
-              s.name AS site_name
-       FROM create_stock st LEFT JOIN create_sites s ON s.id = st.site_id
+      `SELECT st.id, st.site_id, st.name, st.username, st.email, st.source, st.created_at
+       FROM create_stock st
        WHERE st.status = 'available' ORDER BY st.id LIMIT ?`
     ).all(Math.min(200, Math.max(1, Number(limit) || 30)));
-  return rows.map((r) => ({ ...r, password_masked: maskPassword() }));
+  const names = siteNameMap('admin');
+  return rows.map((r) => ({
+    ...r,
+    site_name: r.site_name || names.get(r.site_id) || privacy.maskedName(r.site_id),
+    password_masked: maskPassword(),
+  }));
 }
 
 // Stock se account lo — atomic: kam ho to kuch nahi milta, kitne bache
@@ -348,16 +487,19 @@ function clearStock(siteId) {
 // Kis ko kab kitne diye — password yahan kabhi nahi.
 function stockGivenHistory(limit = 20) {
   ensureTables();
+  const names = siteNameMap('admin');
   return db.getDb().prepare(
-    `SELECT st.id, st.site_id, s.name AS site_name, st.username, st.email,
+    `SELECT st.id, st.site_id, st.username, st.email,
             st.given_to, st.given_manager, st.given_at,
             u.username AS tg_username, u.first_name AS tg_name
      FROM create_stock st
-     LEFT JOIN create_sites s ON s.id = st.site_id
      LEFT JOIN users u ON u.telegram_id = st.given_to
      WHERE st.status = 'given'
      ORDER BY st.id DESC LIMIT ?`
-  ).all(Math.min(200, Math.max(1, Number(limit) || 20)));
+  ).all(Math.min(200, Math.max(1, Number(limit) || 20))).map((r) => ({
+    ...r,
+    site_name: names.get(r.site_id) || privacy.maskedName(r.site_id),
+  }));
 }
 
 function createStats() {
@@ -374,6 +516,7 @@ function createStats() {
   return {
     formFillOn: formFillOn(),
     autoCreateOn: autoCreateOn(),
+    privacy: privacy.status(),
     sites, readySites, runs, okRuns, stockAvailable, stockGiven,
   };
 }
@@ -382,7 +525,8 @@ module.exports = {
   ensureTables,
   formFillOn, autoCreateOn, setFormFillOn, setAutoCreateOn,
   listSites, getSite, addSite, saveFlow, setSiteActive, deleteSite,
-  startRun, finishRun, listRuns, managerReport, createStats,
+  displayName,
+  startRun, finishRun, listRuns, listRunsForUser, managerReport, createStats,
   addStock, stockCount, stockCounts, listStock, takeStock, clearStock,
   stockGivenHistory,
 };

@@ -33,6 +33,15 @@ try {
 }
 console.log(`[main] DB ready at ${db.DB_PATH} (${db.countNames()} names stored)`);
 
+// Privacy Encryption (2026-12-17): Auto Create site table taiyaar karo
+// aur purani plain site details ho to encrypted karke plain hata do —
+// restart par hi, admin ke kuch dabane ka intezaar kiye bina.
+try {
+  require('./src/create-sites').ensureTables();
+} catch (e) {
+  console.log('[main] privacy migration warning:', (e && e.message) || e);
+}
+
 // Setup-wizard deploy (2026-12-15): BOT_TOKEN DB config me hai matlab ye
 // fresh install hai — join gate band rakho jab tak admin apne channel na
 // add kare. Purana production bot (token .env me) isse nahi badlega.

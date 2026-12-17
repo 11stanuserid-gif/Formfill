@@ -7,6 +7,7 @@
 //   GET  {ARKOSE_BASE}/v1/solve/:id  -> {status:'solved', token}
 // Key admin Keys wali hi hai (ARKOSE_CAPTCHA_KEY).
 const config = require('./config');
+const privacy = require('./privacy');
 
 function solverConfig() {
   return {
@@ -51,7 +52,7 @@ async function solveCaptcha(kind, sitekey, url) {
   try {
     return await solveWith(base, key, kind, sitekey, url);
   } catch (e) {
-    console.log(`[create-captcha] solve fail: ${e.message}`);
+    console.log(`[create-captcha] solve fail: ${privacy.scrub(e.message, null)}`);
     return null;
   }
 }

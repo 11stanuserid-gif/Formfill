@@ -26,6 +26,7 @@ const { inspectPage, classifyField, promptFor, pickButton } = require('./create-
 const { solveCaptcha, injectToken, startCaptchaPrefetch, isTokenFresh } = require('./create-captcha');
 const { randomName, randomDob, formatDobForField, randomUsername, randomPassword } = require('./create-autofill');
 const emailApi = require('./email-api');
+const privacy = require('./privacy');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -49,7 +50,7 @@ async function gotoWithRetry(page, url) {
       return;
     } catch (e) {
       lastErr = e;
-      console.log(`[create] navigation fail (try ${attempt}/2): ${String(e.message).split('\n')[0]}`);
+      console.log(`[create] navigation fail (try ${attempt}/2): ${privacy.scrub(String(e.message).split('\n')[0], null)}`);
       if (attempt < 2) await page.waitForTimeout(500);
     }
   }
@@ -521,7 +522,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
   try {
     context = await newCreateContext();
     page = await context.newPage();
-    page.on('pageerror', (e) => console.log(`[create] page JS error: ${String(e.message || e).slice(0, 200)}`));
+    page.on('pageerror', (e) => console.log(`[create] page JS error: ${privacy.scrub(String(e.message || e), site).slice(0, 200)}`));
     page.setDefaultTimeout(15000);
     page.setDefaultNavigationTimeout(45000);
     await progress(setup
@@ -582,8 +583,8 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         captchaState.prefetch = pf;
         Promise.resolve(progress('🧩 Captcha background me Arkose API se solve kar raha hoon...')).catch(() => {});
       }
-      console.log(`[create] step ${step}: ${info.url} fields=[${fields.map((f) => f.kind).join(',')}] captcha=${(info.captcha && info.captcha.kind) || 'none'}`);
-      if (process.env.CREATE_DEBUG) console.log('[create] page:', info.bodyText.replace(/\s+/g, ' ').slice(0, 1000));
+      // Log me site URL/naam kabhi nahi (privacy encryption).
+      console.log(`[create] step ${step}: fields=[${fields.map((f) => f.kind).join(',')}] captcha=${(info.captcha && info.captcha.kind) || 'none'}`);
 
       const record = { fields: [], button: null, captcha: info.captcha ? info.captcha.kind : null, grid: false };
       const finishStep = () => { if (setup) steps.push(record); recIdx++; };
@@ -827,7 +828,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
     const shot = await shotOf(page);
     return { ok: false, screenshot: shot, steps, account, summary: '⚠️ Bahut steps ho gaye, ruk gaya. Screenshot dekho.' };
   } catch (e) {
-    console.log(`[create] run fail: ${e.message}`);
+    console.log(`[create] run fail: ${privacy.scrub(e.message, site)}`);
     const shot = page ? await shotOf(page) : null;
     return {
       ok: false, screenshot: shot, steps, account,

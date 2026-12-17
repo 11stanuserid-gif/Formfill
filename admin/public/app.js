@@ -842,7 +842,7 @@
 
 
   // ---------- auto create ----------
-  var crFormOn = true, crCreateOn = false;
+  var crFormOn = true, crCreateOn = false, crPrivacyOn = false;
   function paintCreate(d) {
     var st = d.stats || {};
     crFormOn = !!st.formFillOn;
@@ -853,6 +853,15 @@
     $('cr-create-btn').textContent = crCreateOn ? 'Auto Create OFF karo' : 'Auto Create ON karo';
     $('cr-stats').textContent = 'Sites: ' + (st.sites || 0) + ' (taiyaar ' + (st.readySites || 0) + ') | Account runs: ' +
       (st.runs || 0) + ' (✅ ' + (st.okRuns || 0) + ' bane)';
+    var pv = d.privacy || st.privacy || {};
+    crPrivacyOn = !!pv.on;
+    $('cr-privacy-status').textContent = crPrivacyOn
+      ? '🟢 ON — site naam masked (Site-1) dikh raha hai'
+      : '🔴 OFF — site naam dikh raha hai (details phir bhi encrypted hain)';
+    $('cr-privacy-btn').textContent = crPrivacyOn ? 'Privacy OFF karo' : 'Privacy ON karo';
+    $('cr-privacy-lock-status').textContent = !pv.passphraseSet
+      ? '❌ Passphrase set nahi hai — pehle set karo, phir Privacy ON hoga'
+      : (pv.unlocked ? '🔓 Unlock hai — site details chal sakti hain' : '🔒 LOCKED hai — unlock karo tabhi account banega/setup hoga');
     var sites = d.sites || [];
     $('cr-sites').innerHTML = sites.length ? sites.map(function (s) {
       return '<div class="settings-row"><div><div class="key">' + (s.active ? '✅' : '❌') + ' ' + escapeHtml(s.name) +
@@ -958,6 +967,40 @@
     api('/api/create/toggles', { method: 'POST', body: JSON.stringify({ auto_create_on: !crCreateOn }) })
       .then(function (d) { paintCreate(d); showMsg(crCreateOn ? '🟢 Auto Create ON ho gaya — user ko button dikhega.' : '🔴 Auto Create OFF ho gaya — button chhup gaya.', 'ok'); })
       .catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  function privacyAction(action, extra, okMsg) {
+    var body = { action: action };
+    Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
+    api('/api/create/privacy', { method: 'POST', body: JSON.stringify(body) })
+      .then(function (d) {
+        $('cr-privacy-pass').value = ''; $('cr-privacy-new').value = '';
+        paintCreate(d); showMsg(okMsg, 'ok');
+      }).catch(function (err) { showMsg(err.message, 'error'); });
+  }
+  $('cr-privacy-btn').addEventListener('click', function () {
+    api('/api/create/toggles', { method: 'POST', body: JSON.stringify({ privacy_on: !crPrivacyOn }) })
+      .then(function (d) { paintCreate(d); showMsg(crPrivacyOn ? '🟢 Privacy Mode ON ho gaya — site naam masked dikhega.' : '🔴 Privacy Mode OFF ho gaya.', 'ok'); })
+      .catch(function (err) { showMsg(err.message, 'error'); });
+  });
+  $('cr-privacy-set-btn').addEventListener('click', function () {
+    var pass = $('cr-privacy-pass').value;
+    if (!pass) { showMsg('Passphrase dalo.', 'error'); return; }
+    if (!window.confirm('Passphrase set kar dun? Bhool gaye to site details wapas nahi milengi.')) return;
+    privacyAction('set', { passphrase: pass }, '✅ Passphrase set ho gaya. Ab Privacy ON kar sakte ho.');
+  });
+  $('cr-privacy-unlock-btn').addEventListener('click', function () {
+    var pass = $('cr-privacy-pass').value;
+    if (!pass) { showMsg('Passphrase dalo.', 'error'); return; }
+    privacyAction('unlock', { passphrase: pass }, '🔓 Unlock ho gaya — site details chal sakti hain.');
+  });
+  $('cr-privacy-lock-btn').addEventListener('click', function () {
+    privacyAction('lock', {}, '🔒 Lock ho gaya — site details band hain.');
+  });
+  $('cr-privacy-change-btn').addEventListener('click', function () {
+    var oldPass = $('cr-privacy-pass').value;
+    var newPass = $('cr-privacy-new').value;
+    if (!oldPass || !newPass) { showMsg('Purana passphrase pehle wale khane me aur naya dusre khane me dalo.', 'error'); return; }
+    privacyAction('change', { old_passphrase: oldPass, new_passphrase: newPass }, '✅ Passphrase badal gaya.');
   });
   $('cr-site-add-btn').addEventListener('click', function () {
     var name = $('cr-site-name').value.trim();

@@ -174,6 +174,32 @@ Form Fill **ON**, Auto Create **OFF**.
   barbaad nahi hoga. 1 point sirf safal hone par katega, password DB
   me save nahi hota. Chal raha manual run 🛑 button se roka ja sakta
   hai. Hisaab me ✍️ Manual tag ke saath entry hoti hai.
+- **📦 Ready Account Stock** — admin pehle se account bana kar stock me
+  rakhta hai (`/admin` → 🆕 Auto Create → 📦 Stock → 🏭 Stock Bharo, ya
+  haath se `username | email | password` dalo; website tab se bhi).
+  User Auto Create → 📦 Ready Stock se turant le leta hai, list + txt/csv
+  file ke saath. Diya account dobara kisi ko nahi milta, stock kam ho to
+  bot bata deta hai aur abhi bana kar dene ka option deta hai. Password
+  stock me AES-256-GCM encrypted rehta hai, admin list me masked dikhta
+  hai — poora sirf lene wale ko milta hai.
+- **🔒 Privacy Encryption** — site ka naam, signup link aur setup flow
+  DB me **AES-256-GCM encrypted** rehte hain, plain text DB/log/report
+  me kahin nahi jata (nayi site hamesha encrypted hi save hoti hai,
+  purani plain site bhi encrypt karke plain hata di jati hai). Admin
+  `/admin` → 🆕 Auto Create → 🔒 Privacy (website ke Auto Create tab par
+  bhi) se **Privacy Passphrase** set karta hai; passphrase khud save
+  nahi hota, usse key banti hai. Bot restart ke baad site details
+  **locked** rehti hain — admin passphrase de kar unlock kare tabhi
+  account banega/setup hoga, galat passphrase par saaf error milega.
+  **Privacy Mode ON** (default OFF) par admin panel, website, hisaab,
+  manager report aur log me site naam masked (`Site-1`) dikhta hai;
+  user ko apni chuni site ka naam dikhta rehta hai. Passphrase purana
+  de kar badla ja sakta hai, kaam ho jaye to Lock bhi kar sakte ho.
+  ⚠️ **Passphrase bhool gaye to site details wapas nahi milengi.**
+  Sach wali seema: isse aam halat me server par kaam karne wale ko site
+  naam/details nahi dikhenge, lekin bot jis server par chalta hai uska
+  malik chahe to code badal sakta hai — ye poori guarantee nahi hai,
+  majboot parat hai.
 
 ## Keys (.env)
 

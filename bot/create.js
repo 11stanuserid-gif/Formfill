@@ -26,6 +26,7 @@ const db = require('../src/db');
 const config = require('../src/config');
 const license = require('../src/license');
 const createSites = require('../src/create-sites');
+const privacy = require('../src/privacy');
 const emailApi = require('../src/email-api');
 const { runCreate } = require('../src/create-engine');
 
@@ -67,6 +68,11 @@ function cbtn(text, data) {
 function setupCreate(bot, deps) {
   const { mainMenuKeyboard, isAdminUser } = deps;
   const isAdmin = (ctx) => Boolean(ctx.from && isAdminUser(ctx.from.id));
+  // Dikhane wala site naam: user ko apni site ka asli naam, admin
+  // panel/hisaab/notification me Privacy ON (ya locked) par masked.
+  const dn = (site, audience) => createSites.displayName(site, audience);
+  const privacyLocked = () => privacy.passphraseSet() && !privacy.isUnlocked();
+  const lockedText = '🔒 Privacy locked hai — site details band hain. Admin ko /admin → 🆕 Auto Create → 🔒 Privacy me passphrase de kar unlock karna hoga, tabhi account banega.';
 
   function makeAsk(ctx) {
     return async (prompt, field, opts = {}) => {
@@ -153,6 +159,11 @@ function setupCreate(bot, deps) {
   async function runAndReport(ctx, site, mode, opts = {}) {
     const userId = ctx.from.id;
     const manual = mode === 'manual';
+    const audience = opts.audience || (mode === 'setup' ? 'admin' : 'user');
+    if (site.locked) {
+      await ctx.reply(lockedText, mainMenuKeyboard());
+      return null;
+    }
     if (activeCreateUsers.has(userId)) {
       await ctx.reply('Ek account pehle se ban raha hai — uska result aane do, phir dobara try karo.', mainMenuKeyboard());
       return null;
@@ -175,7 +186,9 @@ function setupCreate(bot, deps) {
       : undefined;
     try {
       const result = await runCreate({
-        site, mode,
+        // Engine progress me yahi naam dikhayega — admin ke liye
+        // Privacy ON par masked, user ke liye uski apni site ka naam.
+        site: { ...site, name: dn(site, audience) }, mode,
         ask: makeAsk(ctx),
         askButton: makeAskButton(ctx),
         progress: makeProgress(ctx, stopKb),
@@ -186,9 +199,9 @@ function setupCreate(bot, deps) {
         if (result.ok && result.steps && result.steps.length) {
           createSites.saveFlow(site.id, { steps: result.steps, savedAt: new Date().toISOString() });
           await ctx.reply(
-            `✅ Setup ho gaya! "${site.name}" ka poora flow yaad kar liya (${result.steps.length} steps).\n\n` +
+            `✅ Setup ho gaya! "${dn(site, 'admin')}" ka poora flow yaad kar liya (${result.steps.length} steps).\n\n` +
             `Ab Auto Create ON karke user ko button dikha sakte ho — agli baar se bot bina poochhe account banayega.\n\n` +
-            accountText(site, acc),
+            accountText(site, acc, 'admin'),
             mainMenuKeyboard());
         } else {
           await ctx.reply(
@@ -196,7 +209,7 @@ function setupCreate(bot, deps) {
             mainMenuKeyboard());
         }
         if (result.screenshot) {
-          await ctx.replyWithPhoto({ source: result.screenshot }, { caption: `${site.name} — setup result` }).catch(() => {});
+          await ctx.replyWithPhoto({ source: result.screenshot }, { caption: `${dn(site, 'admin')} — setup result` }).catch(() => {});
         }
         return result;
       }
@@ -209,7 +222,7 @@ function setupCreate(bot, deps) {
         });
         const balance = isAdminUser(userId) ? 'Unlimited' : String(db.getPoints(userId));
         await ctx.reply(
-          `✅ Account ban gaya!${manual ? ' (✍️ Manual)' : ''}\n\n${accountText(site, acc)}\n🪙 Points left: ${balance}\n\n` +
+          `✅ Account ban gaya!${manual ? ' (✍️ Manual)' : ''}\n\n${accountText(site, acc, audience)}\n🪙 Points left: ${balance}\n\n` +
           (manual
             ? `Password tumne khud diya tha, isliye yahan nahi dikha raha — sambhal kar rakho.`
             : `Password sambhal kar rakho — ye dobara nahi dikhega.`),
@@ -219,7 +232,7 @@ function setupCreate(bot, deps) {
           const u = db.getUser(userId);
           ctx.telegram.sendMessage(
             config.adminId(),
-            `${manual ? '✍️ Manual Create' : '🆕 Auto Create'}: ${u && u.first_name ? u.first_name : 'User'}${u && u.username ? ' @' + u.username : ''} (${userId}) ne "${site.name}" par account banaya${acc.username ? ` — @${acc.username}` : ''}${acc.email ? ` (${acc.email})` : ''}${opts.manager ? ` | 👥 ${opts.manager}` : ''}.`
+            `${manual ? '✍️ Manual Create' : '🆕 Auto Create'}: ${u && u.first_name ? u.first_name : 'User'}${u && u.username ? ' @' + u.username : ''} (${userId}) ne "${dn(site, 'admin')}" par account banaya${acc.username ? ` — @${acc.username}` : ''}${acc.email ? ` (${acc.email})` : ''}${opts.manager ? ` | 👥 ${opts.manager}` : ''}.`
           ).catch(() => {});
         }
       } else {
@@ -229,11 +242,11 @@ function setupCreate(bot, deps) {
         await ctx.reply(`${result.summary}\n\nPoint nahi kata.`, mainMenuKeyboard());
       }
       if (result.screenshot) {
-        await ctx.replyWithPhoto({ source: result.screenshot }, { caption: `${site.name} — result` }).catch(() => {});
+        await ctx.replyWithPhoto({ source: result.screenshot }, { caption: `${dn(site, audience)} — result` }).catch(() => {});
       }
       return result;
     } catch (e) {
-      console.log(`[create] runAndReport fail: ${(e && e.message) || e}`);
+      console.log(`[create] runAndReport fail: ${privacy.scrub((e && e.message) || e, site)}`);
       if (runId) createSites.finishRun(runId, { status: 'failed', error: String((e && e.message) || e) });
       await ctx.reply('❌ Kuch gadbad ho gayi, dobara try karo. Point nahi kata.', mainMenuKeyboard()).catch(() => {});
       return null;
@@ -244,8 +257,8 @@ function setupCreate(bot, deps) {
     }
   }
 
-  function accountText(site, acc) {
-    const lines = [`🌐 Site: ${site.name}`];
+  function accountText(site, acc, audience) {
+    const lines = [`🌐 Site: ${dn(site, audience || 'user')}`];
     if (acc.name) lines.push(`👤 Naam: ${acc.name}`);
     if (acc.username) lines.push(`🆔 Username: ${acc.username}`);
     if (acc.email) lines.push(`📧 Email: ${acc.email}`);
@@ -261,6 +274,10 @@ function setupCreate(bot, deps) {
     db.upsertUser({ telegram_id: from.id, username: from.username, first_name: from.first_name });
     if (!isAdminUser(from.id) && db.isBlocked(from.id)) {
       await ctx.reply('You are blocked from using this bot. Please contact the admin.', mainMenuKeyboard());
+      return false;
+    }
+    if (privacyLocked()) {
+      await ctx.reply(lockedText, mainMenuKeyboard());
       return false;
     }
     if (!createSites.autoCreateOn() && !isAdminUser(from.id)) {
@@ -311,7 +328,11 @@ function setupCreate(bot, deps) {
 
   async function handleAutoCreate(ctx) {
     if (!(await canCreate(ctx, 1))) return;
-    const sites = createSites.listSites(true).filter((s) => s.ready);
+    const sites = createSites.listSites(true).filter((s) => s.ready && !s.locked);
+    if (!sites.length && createSites.listSites(true).some((s) => s.ready && s.locked)) {
+      await ctx.reply(lockedText, mainMenuKeyboard());
+      return;
+    }
     if (!sites.length) {
       await ctx.reply(
         isAdminUser(ctx.from.id)
@@ -516,7 +537,7 @@ function setupCreate(bot, deps) {
     try {
       taken = createSites.takeStock(site.id, st.count, { userId, manager: st.manager || null });
     } catch (e) {
-      console.log(`[create] stock take fail: ${(e && e.message) || e}`);
+      console.log(`[create] stock take fail: ${privacy.scrub((e && e.message) || e, site)}`);
       await ctx.reply('❌ Stock se account nahi mil paya, dobara try karo. Point nahi kata.', mainMenuKeyboard());
       return;
     }
@@ -541,7 +562,7 @@ function setupCreate(bot, deps) {
       const u = db.getUser(userId);
       ctx.telegram.sendMessage(
         config.adminId(),
-        `📦 Ready Stock: ${u && u.first_name ? u.first_name : 'User'}${u && u.username ? ' @' + u.username : ''} (${userId}) ne "${site.name}" ke stock se manager "${managerLabel}" ke liye ${taken.accounts.length} account liye (stock me ${taken.available} bache).`
+        `📦 Ready Stock: ${u && u.first_name ? u.first_name : 'User'}${u && u.username ? ' @' + u.username : ''} (${userId}) ne "${dn(site, 'admin')}" ke stock se manager "${managerLabel}" ke liye ${taken.accounts.length} account liye (stock me ${taken.available} bache).`
       ).catch(() => {});
     }
   }
@@ -647,7 +668,7 @@ function setupCreate(bot, deps) {
     if (!st || !st.count) { await ctx.reply('Bulk setup dobara shuru karo.', mainMenuKeyboard()); return; }
     st.count = Math.max(0, db.getPoints(ctx.from.id));
     if (!st.count) { bulkInput.delete(ctx.from.id); await ctx.reply('Points nahi hain.', mainMenuKeyboard()); return; }
-    runBulk(ctx, st).catch((e) => console.log('[create] bulk fail:', (e && e.message) || e));
+    runBulk(ctx, st).catch((e) => console.log('[create] bulk fail:', privacy.scrub((e && e.message) || e, null)));
   });
 
   bot.action('cr:bulkgo', async (ctx) => {
@@ -656,7 +677,7 @@ function setupCreate(bot, deps) {
     if (!st || !st.count) { await ctx.reply('Bulk setup dobara shuru karo — 🆕 Auto Create Account dabao.', mainMenuKeyboard()); return; }
     // Handler se alag chalao — bulk lamba chal sakta hai, Telegram
     // handler timeout (90s) use beech me nahi rokna chahiye.
-    runBulk(ctx, st).catch((e) => console.log('[create] bulk fail:', (e && e.message) || e));
+    runBulk(ctx, st).catch((e) => console.log('[create] bulk fail:', privacy.scrub((e && e.message) || e, null)));
   });
 
   bot.action('cr:bulkstop', async (ctx) => {
@@ -693,7 +714,7 @@ function setupCreate(bot, deps) {
     const stamp = new Date().toISOString().slice(0, 10);
     const safeMgr = managerLabel.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'manager';
     const txt = [
-      `Site: ${site.name} (${site.url})`,
+      `Site: ${site.name}`,
       `Manager: ${managerLabel}`,
       `Date: ${new Date().toISOString()}`,
       `Account: ${done.length}`,
@@ -823,7 +844,7 @@ function setupCreate(bot, deps) {
     const stamp = new Date().toISOString().slice(0, 10);
     const safeMgr = managerLabel.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'manager';
     const txt = [
-      `Site: ${site.name} (${site.url})`,
+      `Site: ${site.name}`,
       `Manager: ${managerLabel}`,
       `Date: ${new Date().toISOString()}`,
       `Safal: ${done.length}/${total}, Fail: ${failed.length}`,
@@ -843,7 +864,7 @@ function setupCreate(bot, deps) {
       const u = db.getUser(userId);
       ctx.telegram.sendMessage(
         config.adminId(),
-        `📦 Bulk Auto Create: ${u && u.first_name ? u.first_name : 'User'}${u && u.username ? ' @' + u.username : ''} (${userId}) ne "${site.name}" par manager "${managerLabel}" ke liye ${done.length}/${total} account banaye (fail ${failed.length}).`
+        `📦 Bulk Auto Create: ${u && u.first_name ? u.first_name : 'User'}${u && u.username ? ' @' + u.username : ''} (${userId}) ne "${dn(site, 'admin')}" par manager "${managerLabel}" ke liye ${done.length}/${total} account banaye (fail ${failed.length}).`
       ).catch(() => {});
     }
   }
@@ -866,7 +887,8 @@ function setupCreate(bot, deps) {
       `🌐 Sites: ${st.sites} (taiyaar ${st.readySites})\n` +
       `📦 Ready Stock: ${st.stockAvailable || 0} account taiyaar (${st.stockGiven || 0} diye ja chuke)\n` +
       `🧾 Account runs: ${st.runs} (✅ ${st.okRuns} bane)\n` +
-      `📧 Email API: ${em.configured ? '✅ set hai' : '❌ set nahi hai'}\n\n` +
+      `📧 Email API: ${em.configured ? '✅ set hai' : '❌ set nahi hai'}\n` +
+      `🔒 Privacy: ${privacy.privacyOn() ? '🟢 ON' : '🔴 OFF'}${privacy.passphraseSet() ? (privacy.isUnlocked() ? ' (passphrase set, unlock hai)' : ' (passphrase set, 🔒 locked hai)') : ' (passphrase set nahi hai)'}\n\n` +
       `Setup sirf admin karta hai, ek martaba per site. Uske baad bot bina poochhe account banata hai.`;
   }
 
@@ -879,6 +901,7 @@ function setupCreate(bot, deps) {
       [cbtn('➕ Nayi Site Setup', 'cradm:addsite')],
       [cbtn('📦 Stock (ready account)', 'cradm:stock')],
       [cbtn('📧 Email API', 'cradm:email')],
+      [cbtn('🔒 Privacy (encryption)', 'cradm:privacy')],
       [cbtn('🧾 Hisaab (kisne kab banaya)', 'cradm:runs')],
       [cbtn('👥 Manager Report', 'cradm:managers')],
       [cbtn('⬅️ Back', 'adm:menu')],
@@ -900,8 +923,9 @@ function setupCreate(bot, deps) {
         ]));
     }
     const lines = sites.map((s) =>
-      `${s.active ? '✅' : '❌'} #${s.id} ${s.name} — ${s.ready ? `taiyaar (${s.flow.steps.length} steps)` : 'setup baki hai'}\n   ${s.url}`);
-    const rows = sites.map((s) => [cbtn(`${s.active ? '✅' : '❌'} ${s.name}`, `cradm:site:${s.id}`)]);
+      `${s.active ? '✅' : '❌'} #${s.id} ${dn(s, 'admin')} — ${s.ready ? 'taiyaar' : 'setup baki hai'}${s.locked ? ' 🔒 locked' : ''}` +
+      (privacy.privacyOn() || s.locked ? '' : `\n   ${s.url}`));
+    const rows = sites.map((s) => [cbtn(`${s.active ? '✅' : '❌'} ${dn(s, 'admin')}`, `cradm:site:${s.id}`)]);
     rows.push([cbtn('➕ Nayi Site Setup', 'cradm:addsite')]);
     rows.push([cbtn('⬅️ Back', 'cradm:menu')]);
     await show(ctx, `🌐 Sites (${sites.length})\n\n${lines.join('\n\n')}`, Markup.inlineKeyboard(rows));
@@ -910,8 +934,11 @@ function setupCreate(bot, deps) {
   async function showSiteDetail(ctx, id) {
     const s = createSites.getSite(id);
     if (!s) return showSites(ctx);
-    const text = `🌐 Site #${s.id} — ${s.name}\n\nLink: ${s.url}\n` +
-      `Setup: ${s.ready ? `✅ ho gaya (${s.flow.steps.length} steps yaad hain)` : '❌ baki hai'}\n` +
+    const text = `🌐 Site #${s.id} — ${dn(s, 'admin')}\n\n` +
+      (privacy.privacyOn() || s.locked
+        ? 'Link: ••• (Privacy ki wajah se chhupa hai)\n'
+        : `Link: ${s.url}\n`) +
+      `Setup: ${s.ready ? '✅ ho gaya (flow yaad hai)' : '❌ baki hai'}${s.locked ? ' 🔒 locked — unlock karo tabhi chalega' : ''}\n` +
       `Status: ${s.active ? '✅ Active (user ko dikhegi)' : '❌ Band (user ko nahi dikhegi)'}`;
     await show(ctx, text, Markup.inlineKeyboard([
       [cbtn(s.ready ? '🛠 Setup Dobara Karo' : '🛠 Setup Karo', `cradm:setup:${s.id}`)],
@@ -943,6 +970,35 @@ function setupCreate(bot, deps) {
         [cbtn('🧪 Email API Test', 'cradm:emailtest')],
         [cbtn('⬅️ Back', 'cradm:menu')],
       ]));
+  }
+
+
+  // --- Privacy Encryption panel ---------------------------------------
+  // Site naam/link/flow DB me encrypted rehte hain. Passphrase set
+  // hone ke baad restart par details locked rehti hain, admin unlock
+  // kare tabhi khulti hain. Privacy ON par admin panel/website/
+  // hisaab/log me site naam masked (Site-1) dikhta hai.
+  async function showPrivacy(ctx) {
+    const st = privacy.status();
+    const text = `🔒 Privacy Encryption\n\n` +
+      `Site ka naam, signup link aur setup flow DB me encrypted rehte hain — plain text kahin save nahi hota.\n\n` +
+      `🔒 Privacy Mode: ${st.on ? '🟢 ON (admin panel/website/hisaab me site naam masked dikhega)' : '🔴 OFF'}\n` +
+      `🔑 Passphrase: ${st.passphraseSet ? '✅ set hai' : '❌ set nahi hai'}\n` +
+      `🔓 Halat: ${st.passphraseSet ? (st.unlocked ? 'unlock hai — site details chal sakti hain' : '🔒 LOCKED hai — unlock karo tabhi account banega/setup hoga') : 'passphrase set karte hi lock wala system lag jayega'}\n\n` +
+      `⚠️ Passphrase bhool gaye to site details wapas nahi milengi — setup dobara karna padega. Passphrase kahin surakshit likh kar rakho, chat me kisi ko mat bhejo.\n` +
+      `Sach wali baat: isse aam halat me server par kaam karne wale ko site naam/details nahi dikhenge, lekin bot jis server par chalta hai uska malik chahe to code badal sakta hai — ye poori guarantee nahi hai, majboot parat hai.`;
+    const rows = [];
+    if (!st.passphraseSet) {
+      rows.push([cbtn('🔑 Privacy Passphrase Set Karo', 'cradm:privacyset')]);
+    } else if (!st.unlocked) {
+      rows.push([cbtn('🔓 Unlock Karo (passphrase do)', 'cradm:privacyunlock')]);
+    } else {
+      rows.push([cbtn('🔒 Lock Karo (details band karo)', 'cradm:privacylock')]);
+      rows.push([cbtn('🔑 Passphrase Badlo', 'cradm:privacychange')]);
+    }
+    rows.push([cbtn(st.on ? '🔒 Privacy Mode: ON (OFF karo)' : '🔒 Privacy Mode: OFF (ON karo)', 'cradm:privacytoggle')]);
+    rows.push([cbtn('⬅️ Back', 'cradm:menu')]);
+    await show(ctx, text, Markup.inlineKeyboard(rows));
   }
 
   async function showRuns(ctx) {
@@ -1000,7 +1056,7 @@ function setupCreate(bot, deps) {
     const available = createSites.stockCount(s.id);
     const given = (createSites.stockCounts().find((c) => c.site_id === s.id) || {}).given || 0;
     await show(ctx,
-      `📦 Stock — "${s.name}"\n\nStock me taiyaar: ${available} account\nDiye ja chuke: ${given}\n` +
+      `📦 Stock — "${dn(s, 'admin')}"\n\nStock me taiyaar: ${available} account\nDiye ja chuke: ${given}\n` +
       `Setup: ${s.ready ? '✅ taiyaar hai' : '❌ setup baki hai (bharne ke liye setup chahiye, haath se phir bhi dal sakte ho)'}`,
       Markup.inlineKeyboard([
         ...(s.ready ? [[cbtn('🏭 Stock Bharo (bot bana kar rakhe)', `cradm:stockfill:${s.id}`)]] : []),
@@ -1017,13 +1073,13 @@ function setupCreate(bot, deps) {
     const rows = createSites.listStock(s.id, 30);
     const available = createSites.stockCount(s.id);
     if (!rows.length) {
-      return show(ctx, `📋 Stock List — "${s.name}"\n\nStock khali hai.`,
+      return show(ctx, `📋 Stock List — "${dn(s, 'admin')}"\n\nStock khali hai.`,
         Markup.inlineKeyboard([[cbtn('⬅️ Stock', `cradm:stocksite:${s.id}`)]]));
     }
     const lines = rows.map((r, i) =>
       `${i + 1}. ${r.username ? '@' + r.username : '(username nahi)'} | ${r.email || '-'} | Password: ${r.password_masked} | ${r.source === 'manual' ? '✍️ haath se' : '🏭 bot ne banaya'}`);
     await show(ctx,
-      `📋 Stock List — "${s.name}" (${available} account${available > rows.length ? `, pehle ${rows.length} dikha raha hoon` : ''})\n` +
+      `📋 Stock List — "${dn(s, 'admin')}" (${available} account${available > rows.length ? `, pehle ${rows.length} dikha raha hoon` : ''})\n` +
       `Password suraksha ke liye masked hai — poora sirf lene wale ko milta hai.\n\n${lines.join('\n')}`,
       Markup.inlineKeyboard([[cbtn('⬅️ Stock', `cradm:stocksite:${s.id}`)]]));
   }
@@ -1046,6 +1102,7 @@ function setupCreate(bot, deps) {
   // hai — progress/list/log me kabhi nahi.
   async function runStockFill(ctx, site, total) {
     const userId = ctx.from.id;
+    if (site.locked) { await ctx.reply(lockedText, mainMenuKeyboard()); return; }
     if (stockFillJobs.has(userId) || bulkJobs.has(userId) || activeCreateUsers.has(userId)) {
       await ctx.reply('Ek run pehle se chal raha hai — uska result aane do.', mainMenuKeyboard());
       return;
@@ -1063,7 +1120,7 @@ function setupCreate(bot, deps) {
     const stopKb = Markup.inlineKeyboard([[cbtn('🛑 Stock Bharna Roko', 'cradm:stockstop')]]);
     const progress = makeProgress(ctx, stopKb);
     const showProgress = (i, note) => progress(
-      `🏭 Stock bhar raha hai — "${site.name}"\n⏳ ${i}/${total} ho gaya — ✅ ${made} stock me gaye, ❌ ${failed} fail${note ? `\n${note}` : ''}`);
+      `🏭 Stock bhar raha hai — "${dn(site, 'admin')}"\n⏳ ${i}/${total} ho gaya — ✅ ${made} stock me gaye, ❌ ${failed} fail${note ? `\n${note}` : ''}`);
     try {
       await showProgress(0, 'Pehla account bana raha hoon...');
       for (let i = 1; i <= total; i++) {
@@ -1073,7 +1130,7 @@ function setupCreate(bot, deps) {
         try {
           const baseAsk = makeAsk(ctx);
           result = await runCreate({
-            site, mode: 'replay',
+            site: { ...site, name: dn(site, 'admin') }, mode: 'replay',
             ask: async (prompt, field, opts) => {
               if (field && field.kind === 'general') return null;
               if (field && field.kind === 'accounts') return 'naya';
@@ -1108,7 +1165,7 @@ function setupCreate(bot, deps) {
       runningCreates = Math.max(0, runningCreates - 1);
     }
     await ctx.reply(
-      `${job.stop ? '🛑 Stock bharna roka gaya' : '🏭 Stock bhar gaya'} — "${site.name}"\n` +
+      `${job.stop ? '🛑 Stock bharna roka gaya' : '🏭 Stock bhar gaya'} — "${dn(site, 'admin')}"\n` +
       `✅ ${made} account stock me gaye, ❌ ${failed} fail\n` +
       `📦 Stock me ab kul ${createSites.stockCount(site.id)} account taiyaar hain.\n` +
       `Admin ke points nahi kate. Password stock me encrypted hai, list me masked dikhega.`,
@@ -1146,7 +1203,7 @@ function setupCreate(bot, deps) {
       if (action === 'sitedel') {
         const s = createSites.getSite(Number(param));
         if (!s) return showSites(ctx);
-        return show(ctx, `🗑 Site delete kar dun?\n\n#${s.id} ${s.name}\n${s.url}\n\nSetup flow bhi mit jayega.`, Markup.inlineKeyboard([
+        return show(ctx, `🗑 Site delete kar dun?\n\n#${s.id} ${dn(s, 'admin')}${privacy.privacyOn() || s.locked ? '' : `\n${s.url}`}\n\nSetup flow bhi mit jayega.`, Markup.inlineKeyboard([
           [cbtn('✅ Haan, delete karo', `cradm:sitedelok:${s.id}`)],
           [cbtn('❌ Nahi', `cradm:site:${s.id}`)],
         ]));
@@ -1157,6 +1214,7 @@ function setupCreate(bot, deps) {
         return showSites(ctx);
       }
       if (action === 'addsite') {
+        if (privacyLocked()) { await ctx.reply(lockedText); return showPrivacy(ctx); }
         adminInput.set(ctx.from.id, { step: 'sitename' });
         return show(ctx,
           '➕ Nayi Site Setup\n\nPehle site ka naam bhejo (jaise TestGram):',
@@ -1165,15 +1223,17 @@ function setupCreate(bot, deps) {
       if (action === 'setup') {
         const s = createSites.getSite(Number(param));
         if (!s) return showSites(ctx);
-        await ctx.reply(`🛠 "${s.name}" ka setup shuru kar raha hoon. Bot page dekh kar ek-ek cheez mangega, kaunsa button dabana hai tum chunna.`);
+        if (s.locked) { await ctx.reply(lockedText); return showPrivacy(ctx); }
+        await ctx.reply(`🛠 "${dn(s, 'admin')}" ka setup shuru kar raha hoon. Bot page dekh kar ek-ek cheez mangega, kaunsa button dabana hai tum chunna.`);
         await runAndReport(ctx, s, 'setup');
         return showSiteDetail(ctx, s.id);
       }
       if (action === 'test') {
         const s = createSites.getSite(Number(param));
         if (!s || !s.ready) return showSites(ctx);
-        await ctx.reply(`▶️ "${s.name}" par test account bana raha hoon (point nahi katega)...`);
-        await runAndReport(ctx, s, 'replay');
+        if (s.locked) { await ctx.reply(lockedText); return showPrivacy(ctx); }
+        await ctx.reply(`▶️ "${dn(s, 'admin')}" par test account bana raha hoon (point nahi katega)...`);
+        await runAndReport(ctx, s, 'replay', { audience: 'admin' });
         return showSiteDetail(ctx, s.id);
       }
       if (action === 'email') return showEmail(ctx);
@@ -1204,6 +1264,44 @@ function setupCreate(bot, deps) {
           [cbtn('❌ Cancel', 'cradm:email')],
         ]));
       }
+      if (action === 'privacy') { adminInput.delete(ctx.from.id); return showPrivacy(ctx); }
+      if (action === 'privacytoggle') {
+        const r = privacy.setPrivacyOn(!privacy.privacyOn());
+        await ctx.reply(r.ok
+          ? (r.on
+            ? '🟢 Privacy Mode ON ho gaya — admin panel, website aur hisaab me site naam masked (Site-1) dikhega. User ko apni chuni site ka naam dikhta rahega.'
+            : '🔴 Privacy Mode OFF ho gaya — site naam admin panel me phir dikhega. Details DB me encrypted hi rahengi.')
+          : r.error);
+        return showPrivacy(ctx);
+      }
+      if (action === 'privacyset') {
+        adminInput.set(ctx.from.id, { step: 'privacyset' });
+        return show(ctx,
+          '🔑 Privacy Passphrase set karo\n\n' +
+          'Ek lamba passphrase bhejo (kam se kam 6 character, zyada lamba behtar hai). Yahi site details ki chaabi hai.\n\n' +
+          '⚠️ Passphrase bhool gaye to site details wapas nahi milengi. Kahin surakshit likh kar rakho.\n' +
+          'Tumhara message chat se hata diya jayega.',
+          Markup.inlineKeyboard([[cbtn('❌ Cancel', 'cradm:privacy')]]));
+      }
+      if (action === 'privacyunlock') {
+        adminInput.set(ctx.from.id, { step: 'privacyunlock' });
+        return show(ctx,
+          '🔓 Unlock karo\n\nApna Privacy Passphrase bhejo. Message chat se hata diya jayega.',
+          Markup.inlineKeyboard([[cbtn('❌ Cancel', 'cradm:privacy')]]));
+      }
+      if (action === 'privacychange') {
+        adminInput.set(ctx.from.id, { step: 'privacyold' });
+        return show(ctx,
+          '🔑 Passphrase badlo\n\nPehle purana passphrase bhejo. Message chat se hata diya jayega.',
+          Markup.inlineKeyboard([[cbtn('❌ Cancel', 'cradm:privacy')]]));
+      }
+      if (action === 'privacylock') {
+        const r = privacy.lock();
+        await ctx.reply(r.ok
+          ? '🔒 Lock ho gaya — site details band hain. Account banana/setup tab tak nahi chalega jab tak unlock na karo.'
+          : r.error);
+        return showPrivacy(ctx);
+      }
       if (action === 'runs') return showRuns(ctx);
       if (action === 'managers') return showManagers(ctx);
       if (action === 'stock') { adminInput.delete(ctx.from.id); return showStock(ctx); }
@@ -1214,8 +1312,9 @@ function setupCreate(bot, deps) {
         const s = createSites.getSite(Number(param));
         if (!s || !s.ready) return showStock(ctx);
         adminInput.set(ctx.from.id, { step: 'stockfillcount', siteId: s.id });
+        if (s.locked) { await ctx.reply(lockedText); return showPrivacy(ctx); }
         return show(ctx,
-          `🏭 Stock Bharo — "${s.name}"\n\nKitne account bana kar stock me rakhun? Number bhejo (1-${MAX_STOCK}).\n` +
+          `🏭 Stock Bharo — "${dn(s, 'admin')}"\n\nKitne account bana kar stock me rakhun? Number bhejo (1-${MAX_STOCK}).\n` +
           `Abhi stock me ${createSites.stockCount(s.id)} hain. Admin ke points nahi kat-te.`,
           Markup.inlineKeyboard([[cbtn('❌ Cancel', `cradm:stocksite:${s.id}`)]]));
       }
@@ -1224,7 +1323,7 @@ function setupCreate(bot, deps) {
         if (!s) return showStock(ctx);
         adminInput.set(ctx.from.id, { step: 'stockadd', siteId: s.id });
         return show(ctx,
-          `✍️ Haath Se Account Dalo — "${s.name}"\n\n` +
+          `✍️ Haath Se Account Dalo — "${dn(s, 'admin')}"\n\n` +
           `Ek line me ek account bhejo, is format me:\nusername | email | password\n\n` +
           `Kai account ek saath bhi bhej sakte ho, har line me ek. Password stock me encrypted rahega, yahan dobara nahi dikhega.`,
           Markup.inlineKeyboard([[cbtn('❌ Cancel', `cradm:stocksite:${s.id}`)]]));
@@ -1233,7 +1332,7 @@ function setupCreate(bot, deps) {
         const s = createSites.getSite(Number(param));
         if (!s) return showStock(ctx);
         return show(ctx,
-          `🧹 Stock saaf kar dun?\n\n"${s.name}" ke stock me ${createSites.stockCount(s.id)} account hain — saare mit jayenge. Diye gaye account ka hisaab rehta hai.`,
+          `🧹 Stock saaf kar dun?\n\n"${dn(s, 'admin')}" ke stock me ${createSites.stockCount(s.id)} account hain — saare mit jayenge. Diye gaye account ka hisaab rehta hai.`,
           Markup.inlineKeyboard([
             [cbtn('✅ Haan, stock saaf karo', `cradm:stockclearok:${s.id}`)],
             [cbtn('❌ Nahi', `cradm:stocksite:${s.id}`)],
@@ -1266,12 +1365,54 @@ function setupCreate(bot, deps) {
     // Admin panel input (site naam/link, email API value)
     if (isAdmin(ctx) && adminInput.has(ctx.from.id) && !text.startsWith('/')) {
       const st = adminInput.get(ctx.from.id);
+      // Passphrase aur site naam/link wale message chat me plain na
+      // rahen — padhte hi hata do.
+      if (st.step.startsWith('privacy') || st.step === 'sitename' || st.step === 'siteurl') {
+        await ctx.deleteMessage().catch(() => {});
+      }
       try {
+        if (st.step === 'privacyset') {
+          const r = privacy.setPassphrase(text);
+          if (!r.ok) { await ctx.reply(r.error + '\nDobara bhejo:'); return; }
+          adminInput.delete(ctx.from.id);
+          await ctx.reply(
+            '✅ Privacy Passphrase set ho gaya. Site details ab is passphrase se band hain.\n\n' +
+            'Bot restart hone par details locked rahengi — /admin → 🆕 Auto Create → 🔒 Privacy me passphrase de kar unlock karna hoga.\n' +
+            '⚠️ Passphrase bhool gaye to site details wapas nahi milengi.\n\n' +
+            'Ab Privacy Mode ON kar sakte ho taaki admin panel/website/hisaab me site naam masked dikhe.');
+          return showPrivacy(ctx);
+        }
+        if (st.step === 'privacyunlock') {
+          const r = privacy.unlock(text);
+          if (!r.ok) { await ctx.reply(r.error + '\nDobara bhejo, ya Cancel dabao:'); return; }
+          adminInput.delete(ctx.from.id);
+          await ctx.reply('🔓 Unlock ho gaya — site details chal sakti hain. Kaam ho jaye to 🔒 Privacy panel se Lock kar sakte ho.');
+          return showPrivacy(ctx);
+        }
+        if (st.step === 'privacyold') {
+          st.oldPassphrase = text;
+          st.step = 'privacynew';
+          await ctx.reply('🔑 Ab naya passphrase bhejo (kam se kam 6 character, lamba behtar hai). Message chat se hata diya jayega.');
+          return;
+        }
+        if (st.step === 'privacynew') {
+          const r = privacy.changePassphrase(st.oldPassphrase, text);
+          if (!r.ok) {
+            adminInput.delete(ctx.from.id);
+            await ctx.reply(r.error);
+            return showPrivacy(ctx);
+          }
+          adminInput.delete(ctx.from.id);
+          await ctx.reply('✅ Passphrase badal gaya. Site details naye passphrase se band hain, purana ab nahi chalega.');
+          return showPrivacy(ctx);
+        }
         if (st.step === 'sitename') {
           if (!text || text.length > 60) { await ctx.reply('Site ka naam bhejo (60 character tak):'); return; }
           st.name = text;
           st.step = 'siteurl';
-          await ctx.reply(`🌐 "${text}" ka signup link bhejo (https:// se shuru):`);
+          await ctx.reply(privacy.privacyOn()
+            ? '🌐 Site ka signup link bhejo (https:// se shuru). Naam/link chat se hata diye gaye hain, details encrypted save hongi:'
+            : `🌐 "${text}" ka signup link bhejo (https:// se shuru):`);
           return;
         }
         if (st.step === 'siteurl') {
@@ -1279,7 +1420,7 @@ function setupCreate(bot, deps) {
           adminInput.delete(ctx.from.id);
           const site = createSites.addSite({ name: st.name, url: text, createdBy: ctx.from.id });
           await ctx.reply(
-            `✅ Site add ho gayi: ${site.name}\n${site.url}\n\n🛠 Ab setup shuru kar raha hoon — bot page dekh kar ek-ek cheez mangega, kaunsa button dabana hai tum chunna. Ye setup ek hi martaba hoga.`);
+            `✅ Site add ho gayi: ${dn(site, 'admin')} (details encrypted save hui hain)\n\n🛠 Ab setup shuru kar raha hoon — bot page dekh kar ek-ek cheez mangega, kaunsa button dabana hai tum chunna. Ye setup ek hi martaba hoga.`);
           await runAndReport(ctx, site, 'setup');
           return;
         }
@@ -1309,7 +1450,7 @@ function setupCreate(bot, deps) {
           const site = createSites.getSite(st.siteId);
           if (!site || !site.ready) { await ctx.reply('Ye site taiyaar nahi hai.'); return; }
           runStockFill(ctx, site, n)
-            .catch((e) => console.log('[create] stock fill fail:', (e && e.message) || e));
+            .catch((e) => console.log('[create] stock fill fail:', privacy.scrub((e && e.message) || e, null)));
           return;
         }
         if (st.step === 'stockadd') {
@@ -1341,7 +1482,7 @@ function setupCreate(bot, deps) {
           adminInput.delete(ctx.from.id);
           await ctx.reply(
             added
-              ? `✅ ${added} account stock me dal diye "${site.name}" ke liye${skipped ? ` (${skipped} line samajh nahi aayi, chhod di)` : ''}.\n📦 Stock me ab kul ${createSites.stockCount(site.id)} account hain. Password encrypted hai, list me masked dikhega.`
+              ? `✅ ${added} account stock me dal diye "${dn(site, 'admin')}" ke liye${skipped ? ` (${skipped} line samajh nahi aayi, chhod di)` : ''}.\n📦 Stock me ab kul ${createSites.stockCount(site.id)} account hain. Password encrypted hai, list me masked dikhega.`
               : `❌ Koi account nahi dala. Format aisa bhejo:\nusername | email | password`);
           return showStockSite(ctx, site.id);
         }
@@ -1370,7 +1511,7 @@ function setupCreate(bot, deps) {
       // Handler se alag chalao — manual run user ke jawabon par chalta
       // hai, Telegram handler timeout (90s) use beech me na roke.
       runAndReport(ctx, site, 'manual', { manager })
-        .catch((e) => console.log('[create] manual fail:', (e && e.message) || e));
+        .catch((e) => console.log('[create] manual fail:', privacy.scrub((e && e.message) || e, null)));
       return;
     }
     // Bulk setup ke jawab (count / manager naam)
