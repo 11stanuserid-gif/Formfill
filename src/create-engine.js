@@ -50,6 +50,15 @@ const WAIT_MS = Math.min(15000, Math.max(SETTLE_MS, 2000));
 // Ab URL badalna band + loading text gayab + network shaant hone tak
 // wait, cap ke andar (default 45s). Beech me issue/screenshot nahi.
 const REDIRECT_WAIT_MS = Number(process.env.CREATE_REDIRECT_WAIT_MS) || 75000;
+// Speed fix (2026-12-17): redirect-only page (elements bahut kam,
+// form/button/link 0) par 75s cap pura karna bekaar hai — 15-20s me
+// naya proxy lekar agli koshish. JS error ho to aur jaldi. Asli slow
+// redirect (URL badal raha / form aa raha) par cap reset hota hai.
+const REDIRECT_ONLY_MS = Number(process.env.CREATE_REDIRECT_ONLY_MS) || 18000;
+const REDIRECT_ONLY_JSERR_MS = Number(process.env.CREATE_REDIRECT_ONLY_JSERR_MS) || 15000;
+// Kul navigate budget: saari koshish milakar itne se zyada latkao mat,
+// warna FORM-404 wajah ke saath jaldi do (7-8 minute nahi).
+const NAV_BUDGET_MS = Number(process.env.CREATE_NAV_BUDGET_MS) || 180000;
 // Form ka intezaar (scroll/lazy-load ke baad bhi): dheemi site par form
 // der se aata hai, beech me issue mat do.
 const FORM_WAIT_MS = Number(process.env.CREATE_FORM_WAIT_MS) || 20000;
@@ -62,10 +71,12 @@ async function pageState(page) {
   return page.evaluate(() => {
     const vis = (e) => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
       return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
-    let fields = 0, buttons = 0, text = '';
+    let fields = 0, buttons = 0, links = 0, elements = 0, text = '';
     const scan = (doc) => {
+      elements += doc.querySelectorAll('*').length;
       fields += [...doc.querySelectorAll('input,select,textarea')].filter(vis).length;
-      buttons += [...doc.querySelectorAll('button,a[href],[role="button"],[onclick]')].filter(vis).length;
+      buttons += [...doc.querySelectorAll('button,[role="button"],[onclick]')].filter(vis).length;
+      links += [...doc.querySelectorAll('a[href]')].filter(vis).length;
       text += ' ' + ((doc.body && doc.body.innerText) || '');
       doc.querySelectorAll('iframe').forEach((f) => {
         try { if (f.contentDocument) scan(f.contentDocument); } catch (_) {}
@@ -73,7 +84,7 @@ async function pageState(page) {
     };
     scan(document);
     return { url: location.href, ready: document.readyState, fields, buttons,
-      textLen: text.trim().length };
+      links, elements, textLen: text.trim().length };
   }).then((st) => ({ ...st, loading: false })).catch(() => null);
 }
 // Loading text alag se: body text bahar nahi jata, sirf boolean.
@@ -92,26 +103,57 @@ async function isLoadingText(page) {
   }, LOADING_RE.source).catch(() => false);
 }
 
-async function waitRedirectSettle(page, progress) {
+async function waitRedirectSettle(page, progress, label) {
   const deadline = Date.now() + REDIRECT_WAIT_MS;
+  const startedAt = Date.now();
   let lastUrl = null, stableSince = Date.now(), told = false, sawLoading = false;
+  let emptySince = null, lastTellAt = 0;
+  const tag = label ? ` (${label})` : '';
   while (Date.now() < deadline) {
     const st = await pageState(page);
     if (!st) { await sleep(400); continue; }
-    if (st.url !== lastUrl) { lastUrl = st.url; stableSince = Date.now(); }
+    if (st.url !== lastUrl) {
+      // URL badla = redirect aage badh raha hai, khali-page ghadi reset.
+      lastUrl = st.url; stableSince = Date.now(); emptySince = null;
+    }
+    // Form/button aa gaya to loading text bacha ho tab bhi aage badho.
+    if ((st.fields || st.buttons) && Date.now() - stableSince >= 400) return true;
     const loading = await isLoadingText(page);
     if (loading) {
       sawLoading = true; stableSince = Date.now();
       if (!told && progress) {
-        told = true;
-        try { await progress('⏳ Page redirect/load ho raha hai — ruk kar wait kar raha hoon, issue nahi hai...'); } catch (_) {}
+        told = true; lastTellAt = Date.now();
+        try { await progress(`⏳ Page redirect/load ho raha hai${tag} — ruk kar wait kar raha hoon, issue nahi hai...`); } catch (_) {}
+      } else if (progress && Date.now() - lastTellAt >= 15000) {
+        // Ek hi line minute tak na dikhe: beeta samay batate raho.
+        lastTellAt = Date.now();
+        const secs = Math.round((Date.now() - startedAt) / 1000);
+        try { await progress(`⏳ Page abhi redirect/load par hai${tag} — ${secs} second ho gaye, wait kar raha hoon...`); } catch (_) {}
+      }
+      // Redirect-only page: elements bahut kam, form/button/link kuch
+      // nahi. 75s cap pura mat karo — jaldi wapas, caller naya proxy
+      // lekar agli koshish karega. JS error ho to aur jaldi.
+      // Ek nav link/button bacha ho tab bhi redirect-only hi hai
+      // (asal diag: elements=5, buttons=1, links=1 par cap pura hua).
+      const redirectOnly = (st.elements || 0) <= 12 && !st.fields &&
+        (st.buttons || 0) <= 1 && (st.links || 0) <= 1;
+      if (redirectOnly) {
+        if (!emptySince) emptySince = Date.now();
+        const cap = (page.__jsErrors || 0) > 0
+          ? REDIRECT_ONLY_JSERR_MS : REDIRECT_ONLY_MS;
+        if (Date.now() - emptySince >= cap) {
+          console.log(`[create] redirect-only page — jaldi agli koshish (elements=${st.elements || 0} jsErr=${page.__jsErrors || 0})`);
+          return 'redirect-only';
+        }
+      } else {
+        emptySince = null;
       }
       await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
       await sleep(400);
       continue;
     }
+    emptySince = null;
     const stableMs = Date.now() - stableSince;
-    if ((st.fields || st.buttons) && stableMs >= 400) return true;
     if (st.ready === 'complete' && stableMs >= (sawLoading ? 700 : 800)) return true;
     await sleep(350);
   }
@@ -191,8 +233,15 @@ async function scrollPage(page) {
   await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
 }
 
-async function preparePage(page, progress) {
-  await waitRedirectSettle(page, progress);
+async function preparePage(page, progress, label) {
+  const settle = await waitRedirectSettle(page, progress, label);
+  if (settle === 'redirect-only') {
+    // Redirect-only page par scroll/form-wait/reload sab bekaar hai —
+    // turant wapas, caller naya proxy lekar agli koshish karega.
+    const info = await safeInspect(page).catch(() => null);
+    if (info && !usableInfo(info)) info.redirectOnly = true;
+    return info;
+  }
   await dismissPopups(page);
   // Bilkul khali page (kuch element hi nahi) par lamba intezaar bekaar
   // hai — chhota mauka de kar wapas, caller reload/naya proxy karega.
@@ -222,7 +271,7 @@ async function preparePage(page, progress) {
 // form na mile to ek reload (JS fail/blank ki dawa) de kar phir taiyaar
 // karo. Phir bhi na mile to issue-code wala error — caller naya proxy
 // lekar phir try karega. Site naam/URL/text kabhi bahar nahi.
-async function loadOnce(page, url, progress, routeId, attempt) {
+async function loadOnce(page, url, progress, routeId, attempt, totalAttempts) {
   const response = await page.goto(url, { waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS });
   const status = response ? response.status() : 0;
   // Block/link-galti wale status par lamba intezaar nahi: form dikhe to
@@ -240,11 +289,13 @@ async function loadOnce(page, url, progress, routeId, attempt) {
     err.info = info;
     throw err;
   }
-  let info = await preparePage(page, progress);
-  if (!usableInfo(info) && status < 400) {
+  const label = `koshish ${attempt}/${totalAttempts || attempt}`;
+  let info = await preparePage(page, progress, label);
+  if (!usableInfo(info) && status < 400 && !(info && info.redirectOnly)) {
     // JS band/fail ya checking page: ek reload aksar khol deta hai.
+    // Redirect-only page par reload nahi — naya proxy hi dawa hai.
     await page.reload({ waitUntil: 'commit', timeout: GOTO_TIMEOUT_MS }).catch(() => {});
-    info = await preparePage(page, progress);
+    info = await preparePage(page, progress, label);
   }
   logDiag(routeId, attempt, status, info, page, url);
   if (usableInfo(info)) return { status, info };
@@ -299,6 +350,8 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
     await context.close().catch(() => {});
   }
   const order = routeOrder(savedRoute);
+  const totalAttempts = order.length * PROXY_ATTEMPTS;
+  const navStartedAt = Date.now();
   let lastErr = null;
   let attemptTotal = 0;
   // Sirf nav-link wala page mila ho to use sambhal kar rakho: saari
@@ -306,6 +359,11 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
   let candidate = null;
   for (const route of order) {
     for (let attempt = 1; attempt <= PROXY_ATTEMPTS; attempt++) {
+      // Kul budget khatm: aur koshish latkao mat, FORM-404 jaldi do.
+      if (attemptTotal > 0 && Date.now() - navStartedAt >= NAV_BUDGET_MS) {
+        console.log(`[create] navigate budget khatm (${attemptTotal} koshish) — ruk raha hoon`);
+        break;
+      }
       attemptTotal++;
       if (tried && !tried.includes(route.label)) tried.push(route.label);
       if (onAttempt) { try { onAttempt(attemptTotal, route); } catch (_) {} }
@@ -313,9 +371,9 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
         try {
           await progress(attemptTotal === 1
             ? (route.ua === 'mobile'
-              ? '📱 Proxy + mobile pehchan se page khol raha hoon...'
-              : '🌐 Proxy se page khol raha hoon...')
-            : `🔀 Naya proxy lekar phir try kar raha hoon (koshish ${attemptTotal})...`);
+              ? `📱 Proxy + mobile pehchan se page khol raha hoon (koshish 1/${totalAttempts})...`
+              : `🌐 Proxy se page khol raha hoon (koshish 1/${totalAttempts})...`)
+            : `🔀 Koshish ${attemptTotal}/${totalAttempts} — naya proxy liya${route.ua === 'mobile' ? ' + mobile pehchan' : ''}, page khol raha hoon...`);
         } catch (_) {}
       }
       let ctx = null;
@@ -323,7 +381,7 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
       try {
         ctx = await newCreateContext(route); // har koshish naya proxy session
         pg = setupPage(await ctx.newPage());
-        const { info } = await loadOnce(pg, url, progress, route.id, attemptTotal);
+        const { info } = await loadOnce(pg, url, progress, route.id, attemptTotal, totalAttempts);
         if (onDiag && info && info.diag) { try { onDiag(info.diag); } catch (_) {} }
         console.log(`[create] route ${route.id} kaam kar gaya (koshish ${attemptTotal})`);
         if (candidate) {
@@ -354,8 +412,9 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
           if (ctx) await ctx.close().catch(() => {});
         }
       }
-      await sleep(RETRY_DELAY_MS);
+      if (Date.now() - navStartedAt < NAV_BUDGET_MS) await sleep(RETRY_DELAY_MS);
     }
+    if (Date.now() - navStartedAt >= NAV_BUDGET_MS) break;
   }
   if (candidate) {
     console.log(`[create] form nahi mila, nav-link wala page admin options ke liye rakha (koshish ${attemptTotal})`);
@@ -557,10 +616,15 @@ async function newCreateContext(route) {
   }).catch(() => {});
   try { await context.addInitScript(antiblock.stealthInitScript()); } catch (_) {}
   await context.addInitScript((isMobile) => {
-    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-    Object.defineProperty(navigator, 'languages', { get: () => ['en-IN', 'en'] });
-    Object.defineProperty(navigator, 'platform', { get: () => (isMobile ? 'Linux armv8l' : 'Win32') });
-    if (!window.chrome) window.chrome = { runtime: {} };
+    // Har define try me: dobara define par error aaye to wo site ka
+    // JS error gin liya jata tha aur redirect jaldi kat jata tha.
+    const def = (obj, key, val) => {
+      try { Object.defineProperty(obj, key, { get: () => val }); } catch (_) {}
+    };
+    def(navigator, 'webdriver', undefined);
+    def(navigator, 'languages', ['en-IN', 'en']);
+    def(navigator, 'platform', isMobile ? 'Linux armv8l' : 'Win32');
+    try { if (!window.chrome) window.chrome = { runtime: {} }; } catch (_) {}
   }, mobile).catch(() => {});
   return context;
 }
@@ -995,7 +1059,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         return finish({ ok: false, steps, account, summary: privacy.issueMessage('run rok diya gaya') });
       }
       const stepStartedAt = Date.now();
-      await waitRedirectSettle(page, progress);
+      await waitRedirectSettle(page, progress, `step ${step}`);
       await dismissPopups(page);
       let info = await safeInspect(page);
       if (step === 1 && !info.fields.length && !info.buttons.length) {

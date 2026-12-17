@@ -218,7 +218,7 @@ async function main() {
   check('khali raaste par setup fail saaf code ke saath', never.ok === false, never.summary);
   check('admin ko "dobara" nahi likhna pada', neverAsks === 0, `neverAsks=${neverAsks}`);
   check('naya proxy badal kar koshish hui (progress me dikha)',
-    neverProgress.filter((t) => /Naya proxy lekar phir try/.test(t)).length >= 2,
+    neverProgress.filter((t) => /naya proxy liya/.test(t)).length >= 2,
     neverProgress.join(' | '));
   check('kul 4 koshish hui (2 route x 2 naye proxy)', never.attempts === 4,
     `attempts=${never.attempts}`);
