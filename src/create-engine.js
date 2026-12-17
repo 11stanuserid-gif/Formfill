@@ -808,6 +808,10 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
     let gridAsks = 0;
     let generalAsks = 0;
     let stuckRechecks = 0;
+    // Stuck-run fix (2026-12-17): lagatar khali-fields steps (form kabhi
+    // aaya hi nahi) par loop todo — warna user lock phasa rehta hai.
+    // Setup me admin khud button chunta hai, isliye wahan cap nahi.
+    let emptyStreak = 0;
     const captchaState = { count: 0, prefetch: null };
     let cooldownWaited = false;
 
@@ -823,7 +827,8 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         await dismissPopups(page);
         info = await safeInspect(page);
       }
-      if (info.fields.length) stuckRechecks = 0;
+      if (info.fields.length) { stuckRechecks = 0; emptyStreak = 0; }
+      else if (!setup) emptyStreak++;
       let fields = info.fields.map((f) => ({ ...f, kind: classifyField(f) }));
       const recStep = recorded[recIdx] || null;
 
@@ -896,6 +901,14 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           summary: '✅ Account ban gaya!' });
       }
 
+      if (!fields.length && !setup && emptyStreak >= 6 &&
+          !(info.challenge && (info.challenge.grid || info.challenge.accountsList)) &&
+          !(info.captcha && info.captcha.sitekey)) {
+        console.log('[create] empty-fields streak — FORM-404 par ruk raha hoon');
+        const shot = await shotOf(page);
+        return finish({ ok: false, screenshot: shot, steps, account,
+          summary: privacy.issueMessage('form nahi mila (empty-fields)') });
+      }
       if (!fields.length) {
         if (/thank|success|congrat|account created|welcome to/i.test(info.bodyText)) {
           const shot = await shotOf(page);
@@ -990,6 +1003,14 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           await dismissPopups(page);
           await waitSettled(page, WAIT_MS);
           continue;
+        }
+        if (!setup && !manual) {
+          // Replay bina poochhe chalna chahiye — raasta saaf nahi to
+          // user ko atka kar mat rakho, FORM-404 de kar lock kholo.
+          console.log('[create] replay me raasta saaf nahi — FORM-404 par ruk raha hoon');
+          const shot = await shotOf(page);
+          return finish({ ok: false, screenshot: shot, steps, account,
+            summary: privacy.issueMessage('form nahi mila (empty-fields)') });
         }
         if (generalAsks < 3) {
           generalAsks++;
@@ -1133,6 +1154,14 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           await dismissPopups(page);
           await waitSettled(page, WAIT_MS);
           continue;
+        }
+        if (!setup && !manual) {
+          // Replay bina poochhe chalna chahiye — raasta saaf nahi to
+          // user ko atka kar mat rakho, FORM-404 de kar lock kholo.
+          console.log('[create] replay me raasta saaf nahi — FORM-404 par ruk raha hoon');
+          const shot = await shotOf(page);
+          return finish({ ok: false, screenshot: shot, steps, account,
+            summary: privacy.issueMessage('form nahi mila (empty-fields)') });
         }
         if (generalAsks < 3) {
           generalAsks++;

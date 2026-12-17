@@ -37,9 +37,25 @@ const { runCreate } = require('../src/create-engine');
 const { normalizeUrl, looksLikeUrl } = require('../src/create-url');
 
 const ASK_TIMEOUT_MS = 5 * 60 * 1000;
+// Stuck-run fix (2026-12-17): har run ka overall timeout — run atke to
+// lock hamesha khule, user ko RUN-408 mile, restart ki naubat na aaye.
+// Setup/manual me admin/user jawab deta hai isliye zyada samay.
+const RUN_TIMEOUT_MS = Number(process.env.CREATE_RUN_TIMEOUT_MS) || 15 * 60 * 1000;
+const SETUP_TIMEOUT_MS = Number(process.env.CREATE_SETUP_TIMEOUT_MS) || 20 * 60 * 1000;
+const BULK_TIMEOUT_MS = Number(process.env.CREATE_BULK_TIMEOUT_MS) || 60 * 60 * 1000;
 const MAX_CREATE_RUNS = 3;
 let runningCreates = 0;
-const activeCreateUsers = new Set();
+// userId -> run shuru hone ka samay. Purana lock (timeout se zyada)
+const activeCreateUsers = new Map();
+function createLockActive(userId) {
+  const started = activeCreateUsers.get(userId);
+  if (!started) return false;
+  if (Date.now() - started > SETUP_TIMEOUT_MS + 60 * 1000) {
+    activeCreateUsers.delete(userId); // phasa hua purana lock khud kholo
+    return false;
+  }
+  return true;
+}
 
 // userId -> { resolve, timer, kind } — engine ke sawal ka jawab wait
 const waiters = new Map();
@@ -178,6 +194,45 @@ function setupCreate(bot, deps) {
     };
   }
 
+  // runCreate ko overall timeout ke saath chalao. Timeout par: engine ko
+  // rukne ko kaho (shouldStop), pending sawal band karo, progress/ask
+  // band karo taaki der se aaya engine user ko pareshan na kare, aur
+  // RUN-408 result do — caller ka finally lock hamesha kholega.
+  async function runCreateTimed(ctx, opts, timeoutMs) {
+    const userId = ctx.from.id;
+    const state = { timedOut: false };
+    const innerAsk = opts.ask;
+    const innerAskButton = opts.askButton;
+    const innerProgress = opts.progress;
+    const innerShouldStop = opts.shouldStop;
+    const guarded = {
+      ...opts,
+      ask: innerAsk ? async (...a) => (state.timedOut ? null : innerAsk(...a)) : innerAsk,
+      askButton: innerAskButton ? async (...a) => (state.timedOut ? null : innerAskButton(...a)) : innerAskButton,
+      progress: innerProgress ? async (...a) => (state.timedOut ? undefined : innerProgress(...a)) : innerProgress,
+      shouldStop: () => state.timedOut || (innerShouldStop ? innerShouldStop() : false),
+    };
+    let timer = null;
+    const timeoutResult = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        state.timedOut = true;
+        const w = waiters.get(userId);
+        if (w) { clearTimeout(w.timer); waiters.delete(userId); w.resolve(null); }
+        for (const [sid, bw] of buttonWaiters) {
+          if (bw.userId === userId) { clearTimeout(bw.timer); buttonWaiters.delete(sid); bw.resolve(null); }
+        }
+        console.log('[create] run timeout — RUN-408, lock khol raha hoon');
+        resolve({ ok: false, timeout: true, account: {}, steps: [],
+          summary: privacy.issueMessage('run-timeout') });
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([runCreate(guarded), timeoutResult]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function runAndReport(ctx, site, mode, opts = {}) {
     const userId = ctx.from.id;
     const manual = mode === 'manual';
@@ -186,7 +241,7 @@ function setupCreate(bot, deps) {
       await ctx.reply(lockedText, mainMenuKeyboard());
       return null;
     }
-    if (activeCreateUsers.has(userId)) {
+    if (createLockActive(userId)) {
       await ctx.reply('Ek account pehle se ban raha hai — uska result aane do, phir dobara try karo.', mainMenuKeyboard());
       return null;
     }
@@ -194,7 +249,7 @@ function setupCreate(bot, deps) {
       await ctx.reply('Abhi saare slot busy hain. Thodi der baad try karo — point nahi kata.', mainMenuKeyboard());
       return null;
     }
-    activeCreateUsers.add(userId);
+    activeCreateUsers.set(userId, Date.now());
     runningCreates++;
     const runId = mode === 'setup' ? null
       : createSites.startRun(site.id, userId, {
@@ -207,7 +262,7 @@ function setupCreate(bot, deps) {
       ? Markup.inlineKeyboard([[cbtn('🛑 Manual Roko', 'cr:manualstop')]])
       : undefined;
     try {
-      const result = await runCreate({
+      const result = await runCreateTimed(ctx, {
         // Engine progress me yahi naam dikhayega — admin ke liye
         // Privacy ON par masked, user ke liye uski apni site ka naam.
         site: { ...site, name: dn(site, audience) }, mode,
@@ -215,7 +270,7 @@ function setupCreate(bot, deps) {
         askButton: makeAskButton(ctx),
         progress: makeProgress(ctx, stopKb),
         shouldStop: manualJob ? () => manualJob.stop : undefined,
-      });
+      }, mode === 'setup' || manual ? SETUP_TIMEOUT_MS : RUN_TIMEOUT_MS);
       const acc = result.account || {};
       if (mode === 'setup') {
         if (result.ok && result.steps && result.steps.length) {
@@ -409,7 +464,7 @@ function setupCreate(bot, deps) {
       return;
     }
     if (!(await canCreate(ctx, 1))) return;
-    if (bulkJobs.has(ctx.from.id) || activeCreateUsers.has(ctx.from.id)) {
+    if (bulkJobs.has(ctx.from.id) || createLockActive(ctx.from.id)) {
       await ctx.reply('Ek run pehle se chal raha hai — uska result aane do.', mainMenuKeyboard());
       return;
     }
@@ -638,7 +693,7 @@ function setupCreate(bot, deps) {
       return;
     }
     if (!(await canCreate(ctx, 1))) return;
-    if (bulkJobs.has(ctx.from.id) || activeCreateUsers.has(ctx.from.id)) {
+    if (bulkJobs.has(ctx.from.id) || createLockActive(ctx.from.id)) {
       await ctx.reply('Ek bulk/run pehle se chal raha hai — uska result aane do.', mainMenuKeyboard());
       return;
     }
@@ -781,7 +836,7 @@ function setupCreate(bot, deps) {
       return;
     }
     if (!(await canCreate(ctx, 1))) return;
-    if (bulkJobs.has(userId) || activeCreateUsers.has(userId)) {
+    if (bulkJobs.has(userId) || createLockActive(userId)) {
       await ctx.reply('Ek bulk/run pehle se chal raha hai — uska result aane do.', mainMenuKeyboard());
       return;
     }
@@ -795,7 +850,7 @@ function setupCreate(bot, deps) {
     const bulkId = `bulk-${Date.now().toString(36)}-${userId}`;
     const job = { stop: false };
     bulkJobs.set(userId, job);
-    activeCreateUsers.add(userId);
+    activeCreateUsers.set(userId, Date.now());
     runningCreates++;
     const done = [];
     const failed = [];
@@ -804,10 +859,16 @@ function setupCreate(bot, deps) {
     const showProgress = (i, note) => progress(
       `📦 Bulk chal raha hai — "${dn(site, isAdminUser(userId) ? 'admin' : 'user')}"\n👥 Manager: ${managerLabel}\n` +
       `⏳ ${i}/${total} ho gaya — ✅ ${done.length} bane, ❌ ${failed.length} fail${note ? `\n${note}` : ''}`);
+    const bulkDeadline = Date.now() + BULK_TIMEOUT_MS;
     try {
       await showProgress(0, 'Pehla account bana raha hoon...');
       for (let i = 1; i <= total; i++) {
         if (job.stop) break;
+        if (Date.now() > bulkDeadline) {
+          job.stop = true;
+          await showProgress(i - 1, `⏰ ${privacy.issueMessage('run-timeout')} Bulk yahi rok diya, bani hui list mil jayegi.`);
+          break;
+        }
         if (!isAdminUser(userId) && db.getPoints(userId) < 1) {
           failed.push({ n: i, error: 'points khatm' });
           await showProgress(i - 1, '🪙 Points khatm ho gaye, bulk ruk gaya.');
@@ -817,7 +878,7 @@ function setupCreate(bot, deps) {
         let result = null;
         try {
           const baseAsk = makeAsk(ctx);
-          result = await runCreate({
+          result = await runCreateTimed(ctx, {
             site: { ...site, name: dn(site, isAdminUser(userId) ? 'admin' : 'user') }, mode: 'replay',
             // Bulk me page atke to user se na poochho — wo account fail
             // man kar aage badho. Grid/mobile/file jaisi har-baar-nayi
@@ -829,7 +890,7 @@ function setupCreate(bot, deps) {
             },
             askButton: makeAskButton(ctx),
             progress: async (t) => { await showProgress(i - 1, `Account ${i}/${total}: ${t}`); },
-          });
+          }, RUN_TIMEOUT_MS);
         } catch (e) {
           result = { ok: false, summary: privacy.issueMessage(e && e.message), account: {} };
         }
@@ -1145,7 +1206,7 @@ function setupCreate(bot, deps) {
   async function runStockFill(ctx, site, total) {
     const userId = ctx.from.id;
     if (site.locked) { await ctx.reply(lockedText, mainMenuKeyboard()); return; }
-    if (stockFillJobs.has(userId) || bulkJobs.has(userId) || activeCreateUsers.has(userId)) {
+    if (stockFillJobs.has(userId) || bulkJobs.has(userId) || createLockActive(userId)) {
       await ctx.reply('Ek run pehle se chal raha hai — uska result aane do.', mainMenuKeyboard());
       return;
     }
@@ -1155,7 +1216,7 @@ function setupCreate(bot, deps) {
     }
     const job = { stop: false };
     stockFillJobs.set(userId, job);
-    activeCreateUsers.add(userId);
+    activeCreateUsers.set(userId, Date.now());
     runningCreates++;
     let made = 0;
     let failed = 0;
@@ -1163,15 +1224,21 @@ function setupCreate(bot, deps) {
     const progress = makeProgress(ctx, stopKb);
     const showProgress = (i, note) => progress(
       `🏭 Stock bhar raha hai — "${dn(site, 'admin')}"\n⏳ ${i}/${total} ho gaya — ✅ ${made} stock me gaye, ❌ ${failed} fail${note ? `\n${note}` : ''}`);
+    const bulkDeadline = Date.now() + BULK_TIMEOUT_MS;
     try {
       await showProgress(0, 'Pehla account bana raha hoon...');
       for (let i = 1; i <= total; i++) {
         if (job.stop) break;
+        if (Date.now() > bulkDeadline) {
+          job.stop = true;
+          await showProgress(i - 1, `⏰ ${privacy.issueMessage('run-timeout')} Bulk yahi rok diya, bani hui list mil jayegi.`);
+          break;
+        }
         const runId = createSites.startRun(site.id, userId, { mode: 'stockfill' });
         let result = null;
         try {
           const baseAsk = makeAsk(ctx);
-          result = await runCreate({
+          result = await runCreateTimed(ctx, {
             site: { ...site, name: dn(site, 'admin') }, mode: 'replay',
             ask: async (prompt, field, opts) => {
               if (field && field.kind === 'general') return null;
@@ -1180,7 +1247,7 @@ function setupCreate(bot, deps) {
             },
             askButton: makeAskButton(ctx),
             progress: async (t) => { await showProgress(i - 1, `Account ${i}/${total}: ${t}`); },
-          });
+          }, RUN_TIMEOUT_MS);
         } catch (e) {
           result = { ok: false, summary: privacy.issueMessage(e && e.message), account: {} };
         }
