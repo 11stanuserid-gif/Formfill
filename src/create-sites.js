@@ -52,6 +52,11 @@ function ensureTables() {
   if (!cols.includes('bulk_id')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN bulk_id TEXT');
   // Manual creation (2026-12-17): run ka mode — single | bulk | manual.
   if (!cols.includes('mode')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN mode TEXT');
+  // Manual privacy (2026-12-17): manual username/email/name details_enc
+  // me AES-256-GCM encrypted (privacy master/passphrase key), columns me
+  // masked hi rehta hai. Password/OTP yahan kabhi save nahi hote.
+  if (!cols.includes('details_enc')) db.getDb().exec('ALTER TABLE create_runs ADD COLUMN details_enc TEXT');
+  migrateManualRuns();
   // Ready Account Stock (2026-12-17): pehle se bane account stock me
   // rehte hain, manager mange to turant milte hain. Password yahan
   // rakhna padta hai (baad me dena hai) — isliye AES-256-GCM se
@@ -273,9 +278,67 @@ function deleteSite(id) {
   return r.changes > 0;
 }
 
+// --- Manual run privacy -------------------------------------------------
+// Purane manual run me username/email plain ho to encrypt karke columns
+// masked kar do. Locked halat me plain phir bhi nahi chhodna — masked
+// karke hata do (details wapas nahi milengi, suraksha pehle).
+let manualMigrated = false;
+function isMaskedValue(v) {
+  return !v || String(v).includes('•');
+}
+function migrateManualRuns() {
+  if (manualMigrated) return;
+  const d = db.getDb();
+  let rows;
+  try {
+    rows = d.prepare(
+      `SELECT id, username, email, details_enc FROM create_runs
+       WHERE mode = 'manual' AND (username IS NOT NULL OR email IS NOT NULL)`
+    ).all().filter((r) => !isMaskedValue(r.username) || !isMaskedValue(r.email));
+  } catch (_) { return; }
+  if (!rows.length) { manualMigrated = true; return; }
+  const upd = d.prepare(
+    'UPDATE create_runs SET username = ?, email = ?, details_enc = ? WHERE id = ?');
+  for (const r of rows) {
+    let enc = r.details_enc || null;
+    if (!enc && privacy.isUnlocked()) {
+      try {
+        enc = privacy.encryptDetails({
+          username: isMaskedValue(r.username) ? null : r.username,
+          email: isMaskedValue(r.email) ? null : r.email,
+        });
+      } catch (_) { enc = null; }
+    }
+    upd.run(privacy.maskUsername(r.username), privacy.maskEmail(r.email), enc, r.id);
+  }
+  manualMigrated = true;
+  try {
+    d.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    d.exec('VACUUM;');
+  } catch (_) {}
+  console.log(`[privacy] ${rows.length} purane manual run details encrypted/masked kar di`);
+}
+
+// Admin/website hisaab ke liye run row saaf karo: details_enc kabhi
+// bahar nahi, manual username/email hamesha masked, error scrubbed.
+function publicRun(r, names, urls, showUrl) {
+  const manual = r.mode === 'manual';
+  const { details_enc, ...rest } = r;
+  return {
+    ...rest,
+    username: manual ? privacy.maskUsername(r.username) : r.username,
+    email: manual ? privacy.maskEmail(r.email) : r.email,
+    site_name: r.site_id ? (names.get(r.site_id) || privacy.maskedName(r.site_id)) : null,
+    ...(urls ? { site_url: showUrl && r.site_id ? (urls.get(r.site_id) || null) : null } : {}),
+    error: r.error
+      ? (manual ? privacy.scrubSensitive(r.error) : privacy.scrub(r.error, null))
+      : r.error,
+  };
+}
+
 // --- Runs (admin hisaab: kisne kab kaunsi site par account banaya) ------
 // Password DB me kabhi save nahi hota — result message me ek baar user ko
-// milta hai, bas.
+// milta hai, bas. Manual username/email/name encrypted + masked columns.
 function startRun(siteId, userId, opts = {}) {
   ensureTables();
   const r = db.getDb().prepare(
@@ -287,19 +350,44 @@ function startRun(siteId, userId, opts = {}) {
   return r.lastInsertRowid;
 }
 
-function finishRun(id, { status, username, email, error }) {
+function finishRun(id, { status, username, email, error, name, sensitiveValues } = {}) {
   ensureTables();
-  // Error me site naam/URL aa sakta hai (page text, navigation error) —
-  // hisaab me plain kabhi save nahi hoga, scrub karke rakho.
+  const run = db.getDb().prepare(
+    'SELECT site_id, mode FROM create_runs WHERE id = ?').get(Number(id));
+  const manual = run && run.mode === 'manual';
+  // Error me site naam/URL/details aa sakte hain — hisaab me plain kabhi
+  // save nahi hoga. Manual par exact details + pattern scrub, baaki par
+  // site scrub. Issue code wala saaf message hi rakho jahan ho sake.
   let cleanError = null;
   if (error) {
-    const run = db.getDb().prepare('SELECT site_id FROM create_runs WHERE id = ?').get(Number(id));
     const site = run && run.site_id ? getSite(run.site_id) : null;
-    cleanError = privacy.scrub(String(error), site && !site.locked ? site : null).slice(0, 300);
+    const values = [...(sensitiveValues || []), username, email, name].filter(Boolean);
+    cleanError = manual
+      ? privacy.scrubSensitive(String(error), values).slice(0, 300)
+      : privacy.scrub(String(error), site && !site.locked ? site : null).slice(0, 300);
+  }
+  let storedUsername = username || null;
+  let storedEmail = email || null;
+  let detailsEnc = null;
+  if (manual) {
+    // Poori details sirf encrypted; columns masked. Password/OTP is
+    // function tak aate hi nahi aur save bhi nahi hote.
+    if ((username || email || name) && privacy.isUnlocked()) {
+      try {
+        detailsEnc = privacy.encryptDetails({
+          username: username || null, email: email || null, name: name || null,
+        });
+      } catch (_) { detailsEnc = null; }
+    }
+    storedUsername = privacy.maskUsername(username);
+    storedEmail = privacy.maskEmail(email);
   }
   db.getDb().prepare(
-    "UPDATE create_runs SET status = ?, username = ?, email = ?, error = ?, finished_at = datetime('now') WHERE id = ?"
-  ).run(status, username || null, email || null, cleanError, Number(id));
+    `UPDATE create_runs
+     SET status = ?, username = ?, email = ?, details_enc = ?, error = ?,
+         finished_at = datetime('now')
+     WHERE id = ?`
+  ).run(status, storedUsername, storedEmail, detailsEnc, cleanError, Number(id));
 }
 
 function listRuns(limit = 20) {
@@ -312,12 +400,8 @@ function listRuns(limit = 20) {
      FROM create_runs r
      LEFT JOIN users u ON u.telegram_id = r.user_telegram_id
      ORDER BY r.id DESC LIMIT ?`
-  ).all(Math.min(200, Math.max(1, Number(limit) || 20))).map((r) => ({
-    ...r,
-    site_name: r.site_id ? (names.get(r.site_id) || privacy.maskedName(r.site_id)) : null,
-    site_url: showUrl && r.site_id ? (urls.get(r.site_id) || null) : null,
-    error: r.error ? privacy.scrub(r.error, null) : r.error,
-  }));
+  ).all(Math.min(200, Math.max(1, Number(limit) || 20)))
+    .map((r) => publicRun(r, names, urls, showUrl));
 }
 
 // Ek user ka apna hisaab — sirf usi user ke run, dusre ke kabhi nahi.
@@ -327,11 +411,20 @@ function listRunsForUser(userId, limit = 20) {
   return db.getDb().prepare(
     `SELECT * FROM create_runs WHERE user_telegram_id = ?
      ORDER BY id DESC LIMIT ?`
-  ).all(Number(userId), Math.min(200, Math.max(1, Number(limit) || 20))).map((r) => ({
-    ...r,
-    site_name: r.site_id ? (names.get(r.site_id) || privacy.maskedName(r.site_id)) : null,
-    error: r.error ? privacy.scrub(r.error, null) : r.error,
-  }));
+  ).all(Number(userId), Math.min(200, Math.max(1, Number(limit) || 20))).map((r) => {
+    const out = publicRun(r, names, null, false);
+    // Apna hisaab: manual details decrypt karke sirf usi user ko.
+    // Dusre user ki query me ye row aati hi nahi. Locked ho to masked.
+    if (r.mode === 'manual' && r.details_enc) {
+      const details = privacy.decryptDetails(r.details_enc);
+      if (details) {
+        out.username = details.username || out.username;
+        out.email = details.email || out.email;
+        if (details.name) out.name = details.name;
+      }
+    }
+    return out;
+  });
 }
 
 // Manager-wise report: kis manager ko kul kitne safal account mile,

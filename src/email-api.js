@@ -16,6 +16,7 @@
 // Jab Arbaz asli URL/key dalega, Test button se shape check ho jayega —
 // alag shape nikla to yahi file mila leni padegi.
 const config = require('./config');
+const privacy = require('./privacy');
 
 function emailApiConfig() {
   return {
@@ -118,9 +119,9 @@ async function getNewEmail() {
     const r = await apiCall('POST', joinUrl(c.base, c.newPath), {});
     const email = findEmail(r.json) || findEmail(r.text);
     if (email) return { ok: true, email };
-    return { ok: false, error: `Email API se email nahi mila (HTTP ${r.status}). Base URL/key/endpoint check karo.` };
+    return { ok: false, error: `Issue: Email API se email nahi mila (code: EMAIL-${r.status || 503})` };
   } catch (e) {
-    return { ok: false, error: `Email API se jud nahi paya: ${String((e && e.message) || e).split('\n')[0]}` };
+    return { ok: false, error: 'Issue: Email API se jud nahi paya (code: EMAIL-503)' };
   }
 }
 
@@ -163,7 +164,7 @@ async function testEmailApi() {
     return { ok: false, ms: 0, error: 'Email API base URL + API key set nahi hai. Pehle dono dalo.' };
   }
   const r = await getNewEmail();
-  if (r.ok) return { ok: true, ms: Date.now() - t0, email: r.email };
+  if (r.ok) return { ok: true, ms: Date.now() - t0, email: privacy.maskEmail(r.email), emailMasked: privacy.maskEmail(r.email) };
   return { ok: false, ms: Date.now() - t0, error: r.error };
 }
 

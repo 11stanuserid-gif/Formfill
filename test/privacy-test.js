@@ -253,9 +253,23 @@ async function main() {
       /Account ban gaya/.test(userTexts) && userTexts.includes(SECRET_NAME), userTexts.slice(-400));
     check('admin khabar me site naam masked',
       adminTexts.includes(`Site-${site.id}`) && !adminTexts.includes(SECRET_NAME), adminTexts.slice(-300));
+    check('screenshot sirf account banane wale user ko, admin khabar me nahi',
+      sent.some((s) => s.method === 'sendPhoto' && s.raw.includes('name="chat_id"\r\n\r\n222')) &&
+      !sent.some((s) => s.method === 'sendPhoto' && s.raw.includes('name="chat_id"\r\n\r\n111')));
     check('log me site naam/link nahi gaya',
       !logLines.join('\n').includes(SECRET_NAME) && !logLines.join('\n').includes('gupt-signup'),
       logLines.join(' | ').slice(0, 300));
+
+    console.log('— Privacy ON par admin ko screenshot bilkul nahi —');
+    sent.length = 0;
+    await bot.handleUpdate(msg(111, '🆕 Auto Create Account'));
+    await bot.handleUpdate(cb(111, `cr:single:${site.id}`));
+    await waitFor(/Account ban gaya/);
+    await new Promise((r) => setTimeout(r, 500));
+    check('admin run safal, lekin Privacy ON par screenshot nahi gaya',
+      /Account ban gaya/.test(texts()) &&
+      !sent.some((s) => s.method === 'sendPhoto' && s.raw.includes('name="chat_id"\r\n\r\n111')),
+      texts().slice(-300));
 
     console.log('— Hisaab masked + user isolation —');
     const runs = createSites.listRuns(10);

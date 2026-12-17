@@ -50,7 +50,7 @@ async function gotoWithRetry(page, url) {
       return;
     } catch (e) {
       lastErr = e;
-      console.log(`[create] navigation fail (try ${attempt}/2): ${privacy.scrub(String(e.message).split('\n')[0], null)}`);
+      console.log(`[create] navigation fail (try ${attempt}/2): ${privacy.issueMessage(e && e.message, 'PAGE-408')}`);
       if (attempt < 2) await page.waitForTimeout(500);
     }
   }
@@ -79,7 +79,7 @@ async function clickBtn(page, btn) {
     return true;
   } catch (e) {
     const ok = await el.evaluate((node) => { node.click(); return true; }).catch(() => false);
-    console.log(`[create] button "${btn.text}" JS click: ${ok}`);
+    console.log(`[create] button JS click: ${ok}`);
     return ok;
   }
 }
@@ -161,7 +161,7 @@ async function newCreateContext() {
 // Image grid: screenshot bhej kar number puchho, tiles click karo.
 async function handleGrid(page, info, ask, progress) {
   const grid = info.challenge.grid;
-  await progress(`🖼️ Image wala challenge aaya hai${grid.target ? ` — "${grid.target}" wale box` : ''}. Screenshot bhej kar puchh raha hoon...`);
+  await progress('🖼️ Image wala challenge aaya hai. Screenshot bhej kar puchh raha hoon...');
   const shot = await shotOf(page);
   const answer = await ask(
     `🖼️ Security challenge: screenshot me ${grid.target ? `"${grid.target}"` : 'sahi cheez'} wale box kaunse hain?\n` +
@@ -247,13 +247,32 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
     username: null, email: null, password: null,
   };
   const manualParts = { first: '', last: '', password: null };
+  // Manual details sirf memory me, scrub karne ke liye — log/hisaab/
+  // issue message me plain kabhi nahi jayengi.
+  const sensitiveValues = [];
+  const rawProgress = progress;
+  progress = async (text) => rawProgress(
+    manual ? privacy.scrubSensitive(text, sensitiveValues) : privacy.scrubSensitive(text, []));
+  const finish = (obj) => ({
+    ...obj,
+    summary: obj.summary
+      ? privacy.scrubSensitive(obj.summary, sensitiveValues)
+      : obj.summary,
+    sensitiveValues: [...sensitiveValues],
+  });
   let askedAny = false;
   let context = null;
   let page = null;
 
   const askWrap = async (prompt, field, opts) => {
     askedAny = true;
-    return ask(prompt, field, opts || {});
+    const value = await ask(prompt, field, opts || {});
+    if (manual && value !== null && value !== undefined &&
+        !['challenge_math', 'grid', 'accounts', 'general', 'checkbox', 'file'].includes(field && field.kind)) {
+      const v = String(value).trim();
+      if (v.length >= 3) sensitiveValues.push(v);
+    }
+    return value;
   };
 
   // Manual: user se detail poochho, galat format ho to saaf bata kar
@@ -401,10 +420,10 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           identity.email = r.email;
           identity.emailFromApi = true;
           account.email = r.email;
-          await progress(`📧 Email mil gaya: ${r.email}`);
+          await progress(`📧 Email mil gaya: ${privacy.maskEmail(r.email)}`);
           return { value: r.email, source: 'auto_email' };
         }
-        await progress(`⚠️ Email API se email nahi mila (${r.error}) — haath se mang raha hoon.`);
+        await progress('⚠️ Email API se email nahi mila — haath se mang raha hoon. (code: EMAIL-503)');
       }
       const v = setup
         ? await askWrap('🛠 Setup: 📧 Email bhejo (agli baar bot Email API se khud lega — admin panel me Email API base URL + key dalna):', field, {})
@@ -418,7 +437,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         // Manual me OTP user se poochho — uske email/mobile par gaya
         // hoga. Demo/test site page par OTP dikhaye to wahi bata do.
         const prompt = info.demoOtp
-          ? `🔐 OTP bhejo (test site par demo OTP dikh raha hai: ${info.demoOtp}):`
+          ? '🔐 OTP bhejo (test site par demo OTP dikh raha hai, wahi bhejo):'
           : '🔐 OTP bhejo jo tumhare email/mobile par aaya hai:';
         const v = await manualAsk(field, prompt,
           (val) => (/^\d{4,8}$/.test(val.replace(/\s/g, ''))
@@ -522,7 +541,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
   try {
     context = await newCreateContext();
     page = await context.newPage();
-    page.on('pageerror', (e) => console.log(`[create] page JS error: ${privacy.scrub(String(e.message || e), site).slice(0, 200)}`));
+    page.on('pageerror', (e) => console.log(`[create] page JS error: ${privacy.issueMessage(e && e.message, 'PAGE-500')}`));
     page.setDefaultTimeout(15000);
     page.setDefaultNavigationTimeout(45000);
     await progress(setup
@@ -539,7 +558,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
 
     for (let step = 1; step <= 25; step++) {
       if (shouldStop && shouldStop()) {
-        return { ok: false, steps, account, summary: '🛑 Run rok diya gaya.' };
+        return finish({ ok: false, steps, account, summary: privacy.issueMessage('run rok diya gaya') });
       }
       const stepStartedAt = Date.now();
       let info = await safeInspect(page);
@@ -556,7 +575,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       if (manual && step > 1 && info.challenge && info.challenge.errText &&
           !/account created|successfully/i.test(info.bodyText)) {
         await progress(
-          `⚠️ Site ne error diya: ${info.challenge.errText}\n` +
+          `⚠️ ${privacy.issueMessage(info.challenge.errText)}\n` +
           `Koi baat nahi — sahi detail dobara bhejo, wahi se aage badhunga.`);
         await page.evaluate(() => {
           document.querySelectorAll('input, textarea').forEach((el) => {
@@ -600,8 +619,8 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           continue;
         }
         const shot = await shotOf(page);
-        return { ok: false, screenshot: shot, steps, account, retryable: !manual && !askedAny,
-          summary: `⛔ Site ne security block laga diya hai${mins ? ` — ${mins} minute baad try karo` : ''}.\n${info.bodyText.slice(0, 250)}` };
+        return finish({ ok: false, screenshot: shot, steps, account, retryable: !manual && !askedAny,
+          summary: privacy.issueMessage(`security block${mins ? ` ${mins} minute` : ''}`) });
       }
       if (info.challenge && info.challenge.checkpoint) {
         await progress('⚠️ Checkpoint aaya hai (unusual activity). Jo manga jayega step-by-step bharunga...');
@@ -615,15 +634,15 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       if (step > 1 && /account created|successfully|thank you|congratulations|welcome to/i.test(info.bodyText) &&
           !(info.challenge && info.challenge.checkpoint)) {
         const shot = await shotOf(page);
-        return { ok: true, screenshot: shot, steps, account,
-          summary: `✅ Account ban gaya!\n${info.bodyText.slice(0, 400)}` };
+        return finish({ ok: true, screenshot: shot, steps, account,
+          summary: '✅ Account ban gaya!' });
       }
 
       if (!fields.length) {
         if (/thank|success|congrat|account created|welcome to/i.test(info.bodyText)) {
           const shot = await shotOf(page);
-          return { ok: true, screenshot: shot, steps, account,
-            summary: `✅ Account ban gaya!\n${info.bodyText.slice(0, 400)}` };
+          return finish({ ok: true, screenshot: shot, steps, account,
+            summary: '✅ Account ban gaya!' });
         }
         // Purane accounts list: setup me admin, replay me khud "naya"
         if (info.challenge && info.challenge.accountsList) {
@@ -633,7 +652,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
             const answer = await askWrap(
               `${setup ? '🛠 Setup: ' : ''}👥 Is email/number par pehle se account bane hain (screenshot dekho).\nNaya account banana hai to "naya" bhejo:`,
               { kind: 'accounts' }, { image: shot });
-            if (!answer) return { ok: false, steps, account, summary: setup ? '❌ Setup cancel ho gaya.' : '❌ Cancel ho gaya.' };
+            if (!answer) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
             if (!/naya|new|create/i.test(String(answer))) {
               btn = info.buttons.find((b) => /log ?in/i.test(b.text)) || btn;
             }
@@ -641,7 +660,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           if (btn) {
             record.button = btn.text;
             finishStep();
-            await progress(`▶️ "${btn.text}" dabaa raha hoon...`);
+            await progress('▶️ Aage wala button dabaa raha hoon...');
             await clickBtn(page, btn);
             await waitSettled(page, 15000);
             continue;
@@ -652,7 +671,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           gridAsks++;
           record.grid = true;
           const r = await handleGrid(page, info, askWrap, progress);
-          if (r === 'cancel') return { ok: false, steps, account, summary: '❌ Cancel ho gaya.' };
+          if (r === 'cancel') return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
           const btn = await chooseButton(info, recStep);
           if (btn) {
             record.button = btn.text;
@@ -667,8 +686,8 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           const solved = await solveCaptchaStep(page, info, progress, captchaState);
           if ((solved === 'failed' || solved === 'limit') && info.captcha.kind === 'recaptcha') {
             const shot = await shotOf(page);
-            return { ok: false, screenshot: shot, steps, account,
-              summary: '⚠️ reCAPTCHA Arkose API se solve nahi hua (2 try). Bot khud solve nahi karta — Arkose server/keys check karke dobara try karo.' };
+            return finish({ ok: false, screenshot: shot, steps, account,
+              summary: privacy.issueMessage('captcha solve nahi hua') });
           }
         }
         const btn = await chooseButton(info, recStep);
@@ -679,7 +698,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         if (btn && (step === 1 || setup || /continue|next|verify|get started|sign ?up|log ?in|create/i.test(btn.text))) {
           record.button = btn.text;
           finishStep();
-          await progress(`▶️ "${btn.text}" dabaa raha hoon...`);
+          await progress('▶️ Aage wala button dabaa raha hoon...');
           await clickBtn(page, btn);
           await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
           await waitSettled(page, 15000);
@@ -690,11 +709,11 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           const shot = await shotOf(page);
           const btnList = info.buttons.map((b, i) => `${i + 1}. ${b.text}`).join('\n');
           const answer = await askWrap(
-            `${setup ? '🛠 Setup: ' : ''}🤔 Page par ye dikh raha hai (screenshot dekho):\n${info.bodyText.slice(0, 250)}\n` +
+            `${setup ? '🛠 Setup: ' : ''}🤔 Page par aage ka raasta saaf nahi hai (screenshot dekho):\n` +
             (btnList ? `Kaunsa button dabaaun? Number ya naam bhejo:\n${btnList}\n` : '') +
             `"dobara" bhejo to page phir se check karunga.`,
             { kind: 'general', buttons: info.buttons.map((b) => b.text) }, { image: shot });
-          if (!answer) return { ok: false, steps, account, summary: '❌ Cancel ho gaya.' };
+          if (!answer) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
           const num = parseInt(String(answer).trim(), 10);
           const chosen = (!isNaN(num) && info.buttons[num - 1]) ||
             info.buttons.find((b) => b.text.toLowerCase().includes(String(answer).trim().toLowerCase()));
@@ -710,8 +729,8 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           continue;
         }
         const shot = await shotOf(page);
-        return { ok: false, screenshot: shot, steps, account, retryable: !manual && !askedAny,
-          summary: `⚠️ Page par aage badhne ka raasta nahi mila.\n${info.heading || info.bodyText.slice(0, 300)}` };
+        return finish({ ok: false, screenshot: shot, steps, account, retryable: !manual && !askedAny,
+          summary: privacy.issueMessage('page par aage badhne ka raasta nahi mila') });
       }
 
       // Fields bharo
@@ -725,7 +744,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         const rec = recordedSource(recStep, field);
         const { value, source, fixedValue } = await resolveValue(field, info, rec);
         if (value === null || value === undefined || value === '') {
-          return { ok: false, steps, account, summary: setup ? '❌ Setup cancel ho gaya.' : '❌ Cancel ho gaya.' };
+          return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
         }
         record.fields.push({
           kind: field.kind, name: field.name || '', label: field.label || '',
@@ -766,19 +785,19 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       if (info.challenge && info.challenge.grid) {
         if (gridAsks >= 6) {
           const shot = await shotOf(page);
-          return { ok: false, screenshot: shot, steps, account, summary: '⚠️ Image challenge baar-baar galat ho raha hai, ruk gaya. Screenshot dekho.' };
+          return finish({ ok: false, screenshot: shot, steps, account, summary: privacy.issueMessage('image challenge galat ho raha hai') });
         }
         gridAsks++;
         record.grid = true;
         const r = await handleGrid(page, info, askWrap, progress);
-        if (r === 'cancel') return { ok: false, steps, account, summary: '❌ Cancel ho gaya.' };
+        if (r === 'cancel') return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
       }
 
       const captchaResult = await solveCaptchaStep(page, info, progress, captchaState);
       if ((captchaResult === 'failed' || captchaResult === 'limit') && info.captcha && info.captcha.kind === 'recaptcha') {
         const shot = await shotOf(page);
-        return { ok: false, screenshot: shot, steps, account,
-          summary: '⚠️ reCAPTCHA Arkose API se solve nahi hua (2 try). Bot khud solve nahi karta — Arkose server/keys check karke dobara try karo.' };
+        return finish({ ok: false, screenshot: shot, steps, account,
+          summary: privacy.issueMessage('captcha solve nahi hua') });
       }
 
       const btn = await chooseButton(info, recStep);
@@ -794,21 +813,21 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           const shot = await shotOf(page);
           const answer = await askWrap(
             `${setup ? '🛠 Setup: ' : ''}🤔 Form bhar diya lekin aage badhne wala button nahi mil raha (screenshot dekho).\n` +
-            `Page par: ${info.bodyText.slice(0, 250)}\n"dobara" bhejo to phir check karunga, ya batao kya karun:`,
+            `"dobara" bhejo to phir check karunga, ya batao kya karun:`,
             { kind: 'general', buttons: [] }, { image: shot });
-          if (!answer) return { ok: false, steps, account, summary: '❌ Cancel ho gaya.' };
+          if (!answer) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
           finishStep();
           await page.waitForTimeout(2000);
           continue;
         }
         const shot = await shotOf(page);
-        return { ok: false, screenshot: shot, steps, account, summary: '⚠️ Form bhar diya lekin submit button nahi mila. Screenshot dekho.' };
+        return finish({ ok: false, screenshot: shot, steps, account, summary: privacy.issueMessage('submit button nahi mila') });
       }
       const pacedMs = 2100 - (Date.now() - stepStartedAt); // too-fast flag se bacho
       if (pacedMs > 0) await page.waitForTimeout(pacedMs);
       record.button = btn.text;
       finishStep();
-      await progress(`▶️ "${btn.text}" dabaa raha hoon...`);
+      await progress('▶️ Aage wala button dabaa raha hoon...');
       const sigOf = () => page.evaluate(() =>
         location.href + '|' + (document.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 800) +
         '|' + document.querySelectorAll('.rc-tile.selected').length).catch(() => '');
@@ -826,16 +845,16 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       await waitSettled(page, 4000);
     }
     const shot = await shotOf(page);
-    return { ok: false, screenshot: shot, steps, account, summary: '⚠️ Bahut steps ho gaye, ruk gaya. Screenshot dekho.' };
+    return finish({ ok: false, screenshot: shot, steps, account, summary: privacy.issueMessage('bahut steps ho gaye', 'PAGE-404') });
   } catch (e) {
-    console.log(`[create] run fail: ${privacy.scrub(e.message, site)}`);
+    console.log(`[create] run fail: ${privacy.issueMessage(e && e.message)}`);
     const shot = page ? await shotOf(page) : null;
-    return {
+    return finish({
       ok: false, screenshot: shot, steps, account,
       retryable: e.chromium || manual ? false : !askedAny,
-      summary: e.chromium ? e.message : '❌ Kuch gadbad ho gayi, dobara try karo.',
-      error: String((e && e.message) || e),
-    };
+      summary: privacy.issueMessage(e && e.message, e.chromium ? 'BRW-503' : 'GEN-500'),
+      error: privacy.issueMessage(e && e.message),
+    });
   } finally {
     if (context) await context.close().catch(() => {});
   }

@@ -425,7 +425,7 @@ async function main() {
       d.ok && d.email.configured === true && !JSON.stringify(d).includes('mock-email-key-2'));
     r = await fetch(`${base}/api/create/email/test`, { method: 'POST', headers: H, body: '{}' });
     d = await r.json();
-    check('website Email API test PASS', d.ok === true && /@gmail\.com$/.test(d.email || ''));
+    check('website Email API test PASS, email masked', d.ok === true && String(d.email || '').includes('•••@•••.com'));
     srv.close();
   } finally {
     site.kill('SIGTERM');

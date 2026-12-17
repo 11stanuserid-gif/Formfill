@@ -202,6 +202,85 @@ function setPrivacyOn(on) {
   return { ok: true, on: privacyOn() };
 }
 
+// Manual details masking (2026-12-17): Privacy Mode ON ho ya OFF,
+// manual user ki email/username hisaab/admin khabar me hamesha masked.
+// Poori details sirf account banane wale user ko result me milti hain;
+// DB me username/email/name details_enc me AES-256-GCM encrypted rehte
+// hain (passphrase wali master key se), columns me masked hi rehta hai.
+function maskEmail(email) {
+  const v = String(email || '').trim();
+  const at = v.indexOf('@');
+  if (at < 1) return v ? '•••' : null;
+  const domain = v.slice(at + 1);
+  const dot = domain.lastIndexOf('.');
+  const tld = dot > 0 ? domain.slice(dot) : '';
+  return `${v[0]}•••@•••${tld}`;
+}
+
+function maskUsername(username) {
+  const v = String(username || '').trim().replace(/^@/, '');
+  if (!v) return null;
+  return `${v[0]}•••`;
+}
+
+function maskMobile(mobile) {
+  const digits = String(mobile || '').replace(/\D/g, '');
+  if (!digits) return null;
+  return `••••••${digits.slice(-2)}`;
+}
+
+// Kisi text me se manual details aur aam secret pattern hata do.
+// Exact values (password/OTP/naam jo user ne diye) pehle, phir email,
+// mobile, labeled password/OTP/code/token aur URL pattern. Ye log,
+// hisaab, admin khabar aur issue message — sab par lagta hai.
+function scrubSensitive(text, values = []) {
+  // Apna issue-code wala hissa scrub se bacha kar rakho — wo pehle se
+  // saaf hai (sirf qisam + code), aur "code: OTP-401" ko OTP samajh
+  // kar chhupana nahi hai.
+  const issueParts = [];
+  const protectedText = String(text == null ? '' : text).replace(
+    /Issue: [^\n()]*\(code: [A-Z]+-\d{3}\)/g,
+    (m) => { issueParts.push(m); return `\u0001ISSUE${issueParts.length - 1}\u0001`; });
+  let t = scrub(protectedText, null);
+  const exact = [...new Set((values || [])
+    .map((v) => String(v == null ? '' : v).trim())
+    .filter((v) => v.length >= 3))]
+    .sort((a, b) => b.length - a.length);
+  for (const v of exact) t = t.split(v).join('•••');
+  t = t.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '•••@•••');
+  t = t.replace(/\b(?:\+?91[\s-]?)?[6-9]\d{9}\b/g, '••••••');
+  t = t.replace(/\b(password|passwd|pwd|otp|code|token|secret|api[_ -]?key)\b\s*[:=]?\s*[^\s,;]+/gi, '$1: •••');
+  t = t.replace(/\b\d{4,8}\b/g, (m) => (/^(19|20)\d{2}$/.test(m) ? m : '•••'));
+  t = t.replace(/\u0001ISSUE(\d+)\u0001/g, (_, i) => issueParts[Number(i)] || '');
+  return t;
+}
+
+// Issue message (2026-12-17): Arbaz issue paste karke bhej sake, isliye
+// error me sirf issue ki qisam + chhota code jata hai — site ka naam,
+// URL, email, username, password, OTP, token ya site se aaya text
+// kabhi nahi. Asli wajah classify hoti hai, echo nahi hoti.
+function issueFor(raw, fallbackCode) {
+  const t = String(raw == null ? '' : raw).toLowerCase();
+  const pick = (code, label) => ({ code, label, message: `Issue: ${label} (code: ${code})` });
+  if (/privacy locked|locked hai|passphrase/.test(t)) return pick('LOCK-423', 'privacy locked hai, admin unlock kare');
+  if (/button nahi mila|submit button|button not found|no button/.test(t)) return pick('BTN-404', 'page par button nahi mila');
+  if (/image challenge|grid|tile/.test(t)) return pick('GRID-422', 'image challenge pura nahi hua');
+  if (/captcha|recaptcha|turnstile|hcaptcha|arkose/.test(t)) return pick('CAP-403', 'captcha solve nahi hua');
+  if (/security block|blocked|cooldown|too many|rate limit|429/.test(t)) return pick('BLOCK-429', 'site ne security block lagaya hai, thodi der baad try karo');
+  if (/otp|verification code|galat code|wrong code|code expire/.test(t)) return pick('OTP-401', 'OTP galat ya expire ho gaya');
+  if (/timeout|timed out|page.*load|navigation|net::|err_|connection|network|fetch failed|socket|econn|enotfound/.test(t)) return pick('PAGE-408', 'page load nahi hua');
+  if (/chromium|browser.*connect|browser.*launch|websocket|cdp/.test(t)) return pick('BRW-503', 'browser service se connect nahi hua');
+  if (/cancel|rok diya|band kar diya|stopped/.test(t)) return pick('STOP-499', 'run rok diya gaya');
+  if (/bahut steps|aage badhne ka raasta|page par.*nahi mila|not found|404/.test(t)) return pick('PAGE-404', 'page par aage ka raasta nahi mila');
+  if (/galat|invalid|reject|already|exists|taken|password.*weak|detail/.test(t)) return pick('FORM-422', 'site ne details accept nahi ki');
+  if (fallbackCode) return pick(fallbackCode, 'kuch gadbad ho gayi, dobara try karo');
+  return pick('GEN-500', 'kuch gadbad ho gayi, dobara try karo');
+}
+
+function issueMessage(raw, fallbackCode) {
+  return issueFor(raw, fallbackCode).message;
+}
+
 // Masked label: Privacy ON par admin/website/hisaab/log me site ka
 // asli naam nahi, sirf ye dikhega.
 function maskedName(siteId) {
@@ -230,4 +309,6 @@ module.exports = {
   encryptDetails, decryptDetails,
   setPassphrase, unlock, lock, changePassphrase, setPrivacyOn,
   maskedName, scrub,
+  maskEmail, maskUsername, maskMobile, scrubSensitive,
+  issueFor, issueMessage,
 };

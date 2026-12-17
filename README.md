@@ -170,10 +170,16 @@ Form Fill **ON**, Auto Create **OFF**.
   ek-ek karke tumse **email aur details poochhega** (naam, username,
   password, mobile, DOB — jo page mange), tum jo doge wahi bharega.
   Email Email API se nahi lega, **OTP bhi tumse poochhega**. Galat
-  detail par site error de to bot saaf bata kar dobara mangega, run
-  barbaad nahi hoga. 1 point sirf safal hone par katega, password DB
-  me save nahi hota. Chal raha manual run 🛑 button se roka ja sakta
-  hai. Hisaab me ✍️ Manual tag ke saath entry hoti hai.
+  detail par site error de to bot issue code bata kar dobara mangega,
+  run barbaad nahi hoga. 1 point sirf safal hone par katega.
+  🔒 **Manual privacy hamesha lagegi** (Privacy Mode ON ho ya OFF):
+  details wale message chat se hata diye jate hain, email/username/
+  naam DB me AES-256-GCM encrypted rehte hain aur hisaab, manager
+  report, admin khabar aur website me masked (`m•••@•••.com`) dikhte
+  hain; poori details sirf account banane wale user ko milti hain.
+  Password/OTP DB, log, result ya list/file me kabhi nahi jate.
+  Chal raha manual run 🛑 button se roka ja sakta hai. Hisaab me
+  ✍️ Manual tag ke saath entry hoti hai.
 - **📦 Ready Account Stock** — admin pehle se account bana kar stock me
   rakhta hai (`/admin` → 🆕 Auto Create → 📦 Stock → 🏭 Stock Bharo, ya
   haath se `username | email | password` dalo; website tab se bhi).
@@ -200,6 +206,14 @@ Form Fill **ON**, Auto Create **OFF**.
   naam/details nahi dikhenge, lekin bot jis server par chalta hai uska
   malik chahe to code badal sakta hai — ye poori guarantee nahi hai,
   majboot parat hai.
+- **🧾 Issue code** — Auto Create ke saare raste (Ek/Bulk/Manual/Stock)
+  aur setup me error aaye to bot sirf issue ki qisam aur chhota code
+  deta hai, jaise `Issue: page par button nahi mila (code: BTN-404)`.
+  Site ka naam, URL, email, username, password, OTP, token ya site se
+  aaya text error/log/hisaab me kabhi nahi jata — issue message
+  surakshit paste karke bheja ja sakta hai. Screenshot sirf account
+  banane wale user ko jata hai; Privacy Mode ON ho to admin ko
+  screenshot bilkul nahi jata.
 
 ## Keys (.env)
 

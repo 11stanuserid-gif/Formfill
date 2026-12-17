@@ -52,7 +52,7 @@ async function solveCaptcha(kind, sitekey, url) {
   try {
     return await solveWith(base, key, kind, sitekey, url);
   } catch (e) {
-    console.log(`[create-captcha] solve fail: ${privacy.scrub(e.message, null)}`);
+    console.log(`[create-captcha] solve fail: ${privacy.issueMessage(e && e.message, 'CAP-403')}`);
     return null;
   }
 }

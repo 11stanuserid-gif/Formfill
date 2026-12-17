@@ -914,10 +914,10 @@ function createAdminApp() {
     try {
       site = createSites.addSite({ name, url, createdBy: null });
     } catch (e) {
-      return res.status(400).json({ ok: false, error: String((e && e.message) || e) });
+      return res.status(400).json({ ok: false, error: privacy.issueMessage(e && e.message, 'LOCK-423') });
     }
     // Log me site naam/link kabhi nahi (privacy encryption).
-    console.log(`[admin-web] create site added: ${createSites.displayName(site, 'admin')} (details encrypted, setup Telegram se hoga)`);
+    console.log(`[admin-web] create site added: Site-${site.id} (details encrypted, setup Telegram se hoga)`);
     return res.json({ ...createPayload(), site: { id: site.id, name: createSites.displayName(site, 'admin') } });
   });
   api.post('/create/sites/:id/active', (req, res) => {
@@ -1007,7 +1007,7 @@ function createAdminApp() {
     if (!added) {
       return res.status(400).json({ ok: false, error: 'Koi account nahi dala. Format: username | email | password (har line me ek).' });
     }
-    console.log(`[admin-web] stock manual add: ${added} account "${createSites.displayName(site, 'admin')}" me (password masked)`);
+    console.log(`[admin-web] stock manual add: ${added} account Site-${site.id} me (password masked)`);
     return res.json({ ...createPayload(), added, skipped });
   });
   api.post('/create/stock/clear', (req, res) => {
@@ -1015,7 +1015,7 @@ function createAdminApp() {
     const site = createSites.getSite(siteId);
     if (!site) return res.status(404).json({ ok: false, error: 'Site nahi mili.' });
     const removed = createSites.clearStock(site.id);
-    console.log(`[admin-web] stock clear: "${createSites.displayName(site, 'admin')}" se ${removed} account mite`);
+    console.log(`[admin-web] stock clear: Site-${site.id} se ${removed} account mite`);
     return res.json({ ...createPayload(), removed });
   });
 

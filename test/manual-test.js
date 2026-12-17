@@ -2,6 +2,9 @@
 // mock Telegram + mock site (email -> OTP -> details), Email API set hai
 // lekin manual me use NAHI hona chahiye. Galat email format aur galat
 // OTP par dobara mauka milna chahiye, points sirf safal par katna chahiye.
+// Manual privacy: details wale message chat se hatein, hisaab/admin
+// khabar/website me email/username masked, DB me encrypted, password/
+// OTP plain kahin nahi, issue message me sirf qisam + code.
 // Chalao: node test/manual-test.js
 const fs = require('fs');
 const os = require('os');
@@ -163,7 +166,7 @@ async function main() {
       data,
     },
   });
-  const textsFrom = (i) => sent.slice(i).map((s) => String(s.body.text || s.body.caption || '')).join('\n---\n');
+  const textsFrom = (i) => sent.slice(i).map((s) => String(s.body.text || s.body.caption || '') + '\n' + String(s.raw || '')).join('\n---\n');
   const waitNew = async (re, fromIdx, ms = 60000) => {
     const t0 = Date.now();
     while (Date.now() - t0 < ms) {
@@ -203,7 +206,12 @@ async function main() {
     check('OTP user se poochha', await waitNew(/OTP bhejo/, mark));
     mark = sent.length;
     await bot.handleUpdate(msg(222, '000000'));
-    check('galat OTP par site error saaf bataya', await waitNew(/Site ne error diya: Galat OTP/, mark));
+    check('galat OTP par issue code aaya, site text nahi', await waitNew(/Issue: OTP galat ya expire ho gaya \(code: OTP-401\)/, mark), textsFrom(mark).slice(0, 500));
+    const issueText = textsFrom(mark);
+    check('issue message me site/URL/email/OTP plain nahi',
+      !issueText.includes('ManualSite') && !issueText.includes('127.0.0.1') &&
+      !issueText.includes('meri.apni@gmail.com') && !issueText.includes('000000') &&
+      !issueText.includes('Galat OTP hai'), issueText.slice(0, 300));
     check('galat OTP ke baad OTP dobara manga', await waitNew(/OTP bhejo/, mark));
     mark = sent.length;
     await bot.handleUpdate(msg(222, '123456'));
@@ -235,17 +243,52 @@ async function main() {
     check('Email API manual me use nahi hui', emailApiCalls === 0, `calls=${emailApiCalls}`);
     check('1 point kata safal par', db.getPoints(222) === ptsBefore - 1, `${ptsBefore} -> ${db.getPoints(222)}`);
     const runs = createSites.listRuns(10);
-    check('hisaab: manual tag + manager + success',
+    check('hisaab: manual tag + manager + success, email/username masked',
       runs.length === 1 && runs[0].mode === 'manual' && runs[0].manager === 'Sita Manager' &&
-      runs[0].status === 'success' && runs[0].username === 'arbaz.manual1',
-      JSON.stringify(runs.map((r) => [r.mode, r.manager, r.status])));
+      runs[0].status === 'success' && runs[0].username === 'a•••' &&
+      runs[0].email === 'm•••@•••.com' && !('details_enc' in runs[0]),
+      JSON.stringify(runs.map((r) => [r.mode, r.manager, r.status, r.username, r.email])));
     check('hisaab/DB me password nahi', !JSON.stringify(runs).includes('MeraPass123'));
-    check('admin ko manual ki khabar gayi',
-      sent.some((s) => String(s.body.chat_id) === '111' && /Manual Create/.test(String(s.body.text || ''))));
+    const rawRun = db.getDb().prepare('SELECT * FROM create_runs WHERE id = ?').get(runs[0].id);
+    check('DB columns masked, details AES encrypted',
+      rawRun.username === 'a•••' && rawRun.email === 'm•••@•••.com' &&
+      /^v1:/.test(rawRun.details_enc || '') &&
+      !rawRun.details_enc.includes('arbaz.manual1') &&
+      !rawRun.details_enc.includes('meri.apni@gmail.com'));
+    const mine = createSites.listRunsForUser(222, 10);
+    const other = createSites.listRunsForUser(333, 10);
+    check('poori manual details sirf usi user ke hisaab me',
+      mine.length === 1 && mine[0].username === 'arbaz.manual1' &&
+      mine[0].email === 'meri.apni@gmail.com' && mine[0].name === 'Arbaz Khan' &&
+      other.length === 0 && !('details_enc' in mine[0]));
+    const dbBytes = Buffer.concat(['formfill.db', 'formfill.db-wal']
+      .map((f) => { try { return fs.readFileSync(path.join(tmp, f)); } catch (_) { return Buffer.alloc(0); } }));
+    check('DB file me manual details plain nahi',
+      !dbBytes.includes(Buffer.from('meri.apni@gmail.com')) &&
+      !dbBytes.includes(Buffer.from('arbaz.manual1')) &&
+      !dbBytes.includes(Buffer.from('MeraPass123')) &&
+      !dbBytes.includes(Buffer.from('Arbaz Khan')));
+    check('details wale saare message chat se hate',
+      sent.filter((s) => s.method === 'deleteMessage').length >= 9,
+      `delete=${sent.filter((s) => s.method === 'deleteMessage').length}`);
+    const adminTexts = sent.filter((s) => String(s.body.chat_id) === '111')
+      .map((s) => String(s.body.text || s.body.caption || '')).join('\n');
+    check('admin ko manual ki khabar masked gayi',
+      /Manual Create/.test(adminTexts) && adminTexts.includes('@a•••') &&
+      adminTexts.includes('m•••@•••.com') &&
+      !adminTexts.includes('arbaz.manual1') &&
+      !adminTexts.includes('meri.apni@gmail.com') &&
+      !adminTexts.includes('MeraPass123'), adminTexts.slice(-300));
+    check('screenshot sirf account banane wale user ko, admin ko nahi',
+      sent.some((s) => s.method === 'sendPhoto' && s.raw.includes('name="chat_id"\r\n\r\n222')) &&
+      !sent.some((s) => s.method === 'sendPhoto' && s.raw.includes('name="chat_id"\r\n\r\n111')));
 
     console.log('— Admin hisaab me manual tag —');
     await bot.handleUpdate(cb(111, 'cradm:runs'));
-    check('hisaab me ✍️ Manual + manager dikha', /✍️ Manual/.test(lastText()) && /Sita Manager/.test(lastText()),
+    check('hisaab me ✍️ Manual + manager + masked details dikha',
+      /✍️ Manual/.test(lastText()) && /Sita Manager/.test(lastText()) &&
+      lastText().includes('@a•••') && lastText().includes('m•••@•••.com') &&
+      !lastText().includes('arbaz.manual1') && !lastText().includes('meri.apni@gmail.com'),
       lastText().slice(0, 250));
 
     console.log('— Manual beech me rokna —');
@@ -290,9 +333,14 @@ async function main() {
     const cookie = (r.headers.get('set-cookie') || '').split(';')[0];
     r = await fetch(`${base}/api/create`, { headers: { cookie } });
     const d = await r.json();
-    check('website hisaab me manual mode + manager',
-      d.ok && d.runs.some((x) => x.mode === 'manual' && x.manager === 'Sita Manager'),
-      JSON.stringify((d.runs || []).map((x) => [x.mode, x.manager])));
+    check('website hisaab me manual mode + manager, details masked',
+      d.ok && d.runs.some((x) => x.mode === 'manual' && x.manager === 'Sita Manager' &&
+        x.username === 'a•••' && x.email === 'm•••@•••.com') &&
+      !JSON.stringify(d).includes('arbaz.manual1') &&
+      !JSON.stringify(d).includes('meri.apni@gmail.com') &&
+      !JSON.stringify(d).includes('MeraPass123') &&
+      !JSON.stringify(d).includes('details_enc'),
+      JSON.stringify((d.runs || []).map((x) => [x.mode, x.manager, x.username, x.email])));
     srv.close();
     bot.stop('test done');
   } finally {
