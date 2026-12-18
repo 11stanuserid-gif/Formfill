@@ -588,7 +588,7 @@ function createProxySession(profile, kind) {
 // Browser ke bina seedha request proxy se (direct form submit fast path).
 // Wahi niyam: proxy-only, naya session = naya IP, US main + server
 // fallback, timeout 30. Jawab {status, body, headers} ya null.
-async function fetchViaProxy(kind, url, { method = 'GET', headers = {}, body = null, session = null, timeoutSec = 15 } = {}) {
+async function fetchViaProxy(kind, url, { method = 'GET', headers = {}, body = null, session = null, timeoutSec = 15, maxTry = null } = {}) {
   const cfg = proxyConfig(kind);
   if (!cfg.configured) return null;
   const payload = {
@@ -600,10 +600,14 @@ async function fetchViaProxy(kind, url, { method = 'GET', headers = {}, body = n
     payload.fallback_country = 'in'; payload.fallback_after = 2;
   } else { payload.country = 'IN'; payload.state = 'Telangana'; }
   if (body != null) payload.body = body;
-  // GET par 3 koshish, har retry rotate se nayi line (tunnel flap par
-  // seedhi request dobara karne se aksar khul jati hai). POST ek hi baar.
-  const maxTry = method === 'GET' ? 3 : 1;
-  for (let t = 1; t <= maxTry; t++) {
+  // GET par aam taur par 3 koshish, har retry rotate se nayi line
+  // (tunnel flap par seedhi request dobara karne se aksar khul jati
+  // hai). POST ek hi baar. Speed wale raaste (discovery/replay page)
+  // maxTry kam dete hain: kharab line par 30-30s ki 3 koshish hi
+  // 85s wali atkan thi (2026-12-18 muse.ai pehli try).
+  const tries = Math.max(1, Math.min(3,
+    maxTry == null ? (method === 'GET' ? 3 : 1) : maxTry));
+  for (let t = 1; t <= tries; t++) {
     if (t > 1) payload.rotate = true;
     const out = await fetchViaProxyOnce(cfg, payload, timeoutSec).catch(() => null);
     if (out) return out;

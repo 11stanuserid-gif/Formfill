@@ -216,8 +216,11 @@ async function main() {
   check('rotate sirf pehli US request par, ek hi session',
     usPayloads[0].rotate === true && usPayloads.slice(1).every((p) => !p.rotate) &&
     new Set(usPayloads.map((p) => p.session)).size === 1);
-  check('har US request timeout:30 + server fallback',
-    usPayloads.every((p) => p.timeout === 30 && p.fallback_country === 'in' && p.fallback_after === 2));
+  check('discovery/fresh-page timeout:12, submit timeout:30, sab par server fallback',
+    usPayloads[0].timeout === 12 &&
+    usPayloads.every((p) => [12, 30].includes(p.timeout) &&
+      p.fallback_country === 'in' && p.fallback_after === 2) &&
+    usPayloads.some((p) => p.timeout === 30));
   const step1 = (r1.steps || [])[0] || {};
   check('saved flow: directForm + hidden sirf naam, CSRF value nahi',
     step1.directForm && step1.directForm.hidden.join() === '_csrf' &&

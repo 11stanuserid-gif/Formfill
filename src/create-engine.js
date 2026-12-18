@@ -1663,13 +1663,13 @@ const httpHeaders = (kind) => ({
   'accept-language': kind === 'us' ? 'en-US,en;q=0.9' : 'en-IN,en;q=0.9',
 });
 
-async function fetchPageViaProxy(kind, url, { session = null, cookies = '', timeoutSec = 30 } = {}) {
+async function fetchPageViaProxy(kind, url, { session = null, cookies = '', timeoutSec = 30, maxTry = null } = {}) {
   let current = url;
   let sess = session;
   let jar = cookies;
   for (let hop = 0; hop <= 3; hop++) {
     const res = await createProxy.fetchViaProxy(kind, current, {
-      session: sess, timeoutSec,
+      session: sess, timeoutSec, maxTry,
       headers: { ...httpHeaders(kind), ...(jar ? { cookie: jar } : {}) },
     });
     if (!res) return null;
@@ -1696,7 +1696,9 @@ async function discoverHttpForm(rawUrl, { tryAllRoutes = false } = {}) {
     const label = kind === 'us' ? 'US proxy' : 'proxy';
     if (!routesTried.includes(label)) routesTried.push(label);
     const t0 = Date.now();
-    const res = await fetchPageViaProxy(kind, url, { timeoutSec: 30 });
+    // Safal discovery 3-8s me aati hai; kharab line ko 12s se zyada
+    // mat pakdo, dusri koshish nayi line se, phir backup route.
+    const res = await fetchPageViaProxy(kind, url, { timeoutSec: 12, maxTry: 2 });
     const ms = Date.now() - t0;
     if (!res) {
       console.log(`[create] http discovery kind=${kind} fail ms=${ms}`);
@@ -1965,7 +1967,7 @@ async function httpSetup(opts, discovery) {
     // Admin ke jawab me samay laga ho to hidden/CSRF purana ho sakta
     // hai — submit se pehle wahi session se page taaza karo.
     if (step === 1 && record.directForm.needsFreshPage) {
-      const fresh = await fetchPageViaProxy(kind, pageUrl, { session, cookies, timeoutSec: 30 });
+      const fresh = await fetchPageViaProxy(kind, pageUrl, { session, cookies, timeoutSec: 12, maxTry: 2 });
       if (fresh && fresh.status < 400) {
         const freshInfo = httpForm.parsePage(fresh.body, fresh.url);
         const match = freshInfo.forms.find((f) =>
@@ -2100,7 +2102,7 @@ async function tryDirectReplay(opts) {
     // Page taaza + captcha token + email — teeno parallel.
     const pageT0 = Date.now();
     const pagePromise = needsFreshPage
-      ? fetchPageViaProxy(kind, opts.site.url, { timeoutSec: 15 })
+      ? fetchPageViaProxy(kind, opts.site.url, { timeoutSec: 8, maxTry: 2 })
       : Promise.resolve(null);
     const captchaPromise = step.captchaSitekey
       ? solveCaptcha(step.captchaKind || 'recaptcha', step.captchaSitekey, opts.site.url)
