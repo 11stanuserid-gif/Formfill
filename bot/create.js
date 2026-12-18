@@ -188,7 +188,7 @@ function setupCreate(bot, deps) {
   function makeAskButton(ctx) {
     return async (buttons, info, opts = {}) => {
       const sessionId = ++buttonSessionSeq;
-      const rows = buttons.slice(0, 12).map((b, i) => [
+      const rows = buttons.slice(0, 5).map((b, i) => [
         { text: `${i + 1}. ${b.text}`.slice(0, 60), callback_data: `crbtn:${sessionId}:${i}`, style: 'primary' },
       ]);
       if (opts.recheck) {

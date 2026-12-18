@@ -235,7 +235,7 @@ async function main() {
       },
     });
     check('setup run me account bana', setupResult.ok === true, setupResult.summary);
-    check('setup me admin se button chunwaya', setupButtons.length >= 1, setupButtons.join(','));
+    check('setup me button khud chuna ya admin se chunwaya (ek saaf par sawaal nahi)', setupResult.steps.some((st) => st.button), setupButtons.join(','));
     check('setup flow record hua', setupResult.steps.length >= 3, `steps=${setupResult.steps.length}`);
     const flowJson = JSON.stringify(setupResult.steps);
     check('flow me password/OTP value save nahi hai',
@@ -359,6 +359,10 @@ async function main() {
     await bot.handleUpdate(msg(222, '🆕 Auto Create Account'));
     check('mode choice aaya (Ek / Bulk)', /Ek Account/.test(lastText()) && /Bulk Account/.test(lastText()), lastText().slice(0, 150));
     await bot.handleUpdate(cb(222, `cr:single:${simple.id}`));
+    // Run handler se alag chalta hai (polling fix) — result ka intezaar karo.
+    for (let i = 0; i < 60 && !sent.some((x) => /Account ban gaya/.test(String(x.body.text || ''))); i++) {
+      await new Promise((r) => setTimeout(r, 500));
+    }
     check('bot se account bana, result mila', /Account ban gaya/.test(lastText()) || sent.some((s) => /Account ban gaya/.test(String(s.body.text || ''))),
       lastText().slice(0, 200));
     check('create success par 1 point kata', db.getPoints(222) === ptsBefore - 1, `${ptsBefore} -> ${db.getPoints(222)}`);

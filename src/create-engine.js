@@ -22,7 +22,7 @@
 // nahi dabata).
 const chromiumMod = require('./chromium');
 const routeStats = require('./route-stats');
-const { inspectPage, classifyField, fieldKindUnclear, promptFor, pickButton } = require('./create-detect');
+const { inspectPage, classifyField, fieldKindUnclear, promptFor, pickButton, rankButtons, autoPickButton } = require('./create-detect');
 const { solveCaptcha, injectToken, startCaptchaPrefetch, isTokenFresh } = require('./create-captcha');
 const { randomName, randomDob, formatDobForField, randomUsername, randomPassword } = require('./create-autofill');
 const emailApi = require('./email-api');
@@ -1207,8 +1207,15 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
     const buttons = info.buttons || [];
     if (!buttons.length) return null;
     if (setup && askButton) {
+      // Ek saaf button ho to khud chun lo, sawaal hi nahi; warna sirf
+      // form/submit wale seemit options (nav/menu/footer bahar).
+      const auto = autoPickButton(buttons);
+      console.log(`[create] buttons kul=${buttons.length} kaam=${rankButtons(buttons).length} auto=${auto ? 1 : 0}`);
+      if (auto) return auto;
+      const ranked = rankButtons(buttons);
+      if (!ranked.length) return null;
       askedAny = true;
-      const chosen = await askButton(buttons, info, opts || {});
+      const chosen = await askButton(ranked, info, opts || {});
       // Admin ne band kiya to band hi karo, khud button mat dabao.
       if (!chosen) return { cancelled: true };
       return chosen; // button object ya { recheck: true }
@@ -1476,9 +1483,9 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           const shot = await shotOf(page);
           // Setup me button options inline do (screenshot sirf admin ko,
           // Privacy ON par bot screenshot rokta hai) + dobara-check.
-          if (setup && askButton && info.buttons.length) {
+          if (setup && askButton && rankButtons(info.buttons).length) {
             askedAny = true;
-            const chosen = await askButton(info.buttons, info, { image: shot, recheck: true });
+            const chosen = await askButton(rankButtons(info.buttons), info, { image: shot, recheck: true });
             if (!chosen) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
             if (chosen.recheck) {
               stuckRechecks = 0;
@@ -1494,7 +1501,8 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
             await waitSettled(page, WAIT_MS);
             continue;
           }
-          const btnList = info.buttons.map((b, i) => `${i + 1}. ${b.text}`).join('\n');
+          const rankedBtns = rankButtons(info.buttons);
+          const btnList = rankedBtns.map((b, i) => `${i + 1}. ${b.text}`).join('\n');
           const sig = info.buttons.map((b) => b.text).join('|');
           sameStuckAsks = sig === lastStuckSig ? sameStuckAsks + 1 : 1;
           lastStuckSig = sig;
@@ -1510,15 +1518,15 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
                      : `Page par koi button/form nahi dikha (code: FORM-404).\n` +
                        `Page khula lekin form nahi mila — ${attemptCount || 1} koshish, har baar naya proxy try kiya.\n`) +
             `"dobara" bhejo to page phir se check karunga, ya "rukna" bhejo to yahin band kar dunga.`,
-            { kind: 'general', buttons: info.buttons.map((b) => b.text) }, { image: shot });
+            { kind: 'general', buttons: rankedBtns.map((b) => b.text) }, { image: shot });
           if (/^rukna|band karo|stop$/i.test(String(answer || '').trim())) {
             return finish({ ok: false, screenshot: shot, steps, account,
               summary: form404Summary() });
           }
           if (!answer) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
           const num = parseInt(String(answer).trim(), 10);
-          const chosen = (!isNaN(num) && info.buttons[num - 1]) ||
-            info.buttons.find((b) => b.text.toLowerCase().includes(String(answer).trim().toLowerCase()));
+          const chosen = (!isNaN(num) && rankedBtns[num - 1]) ||
+            rankedBtns.find((b) => b.text.toLowerCase().includes(String(answer).trim().toLowerCase()));
           if (chosen) {
             record.button = chosen.text;
             finishStep();
@@ -1644,9 +1652,9 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         if (generalAsks < 3) {
           generalAsks++;
           const shot = await shotOf(page);
-          if (setup && askButton && (info.buttons || []).length) {
+          if (setup && askButton && rankButtons(info.buttons || []).length) {
             askedAny = true;
-            const chosenBtn = await askButton(info.buttons, info, { image: shot, recheck: true });
+            const chosenBtn = await askButton(rankButtons(info.buttons), info, { image: shot, recheck: true });
             if (!chosenBtn) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
             if (chosenBtn.recheck) {
               stuckRechecks = 0; finishStep();
@@ -1660,21 +1668,22 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
             await waitSettled(page, WAIT_MS);
             continue;
           }
-          const btnList = (info.buttons || []).map((b, i) => `${i + 1}. ${b.text}`).join('\n');
+          const rankedBtns = rankButtons(info.buttons || []);
+          const btnList = rankedBtns.map((b, i) => `${i + 1}. ${b.text}`).join('\n');
           const answer = await askWrap(
             `${setup ? '🛠 Setup: ' : ''}🤔 Form bhar diya lekin aage badhne wala button nahi mil raha (screenshot dekho).\n` +
             (btnList ? `Page par ye button hain, number ya naam bhejo:\n${btnList}\n`
                      : `Page par koi button nahi dikha (code: BTN-404).\n`) +
             `"dobara" bhejo to phir check karunga, ya "rukna" bhejo to yahin band kar dunga:`,
-            { kind: 'general', buttons: (info.buttons || []).map((b) => b.text) }, { image: shot });
+            { kind: 'general', buttons: rankedBtns.map((b) => b.text) }, { image: shot });
           if (/^rukna|band karo|stop$/i.test(String(answer || '').trim())) {
             return finish({ ok: false, screenshot: shot, steps, account,
               summary: privacy.issueMessage('submit button nahi mila') });
           }
           if (!answer) return finish({ ok: false, steps, account, summary: privacy.issueMessage('cancel ho gaya') });
           const num = parseInt(String(answer).trim(), 10);
-          const chosen = (!isNaN(num) && info.buttons[num - 1]) ||
-            (info.buttons || []).find((b) => b.text.toLowerCase().includes(String(answer).trim().toLowerCase()));
+          const chosen = (!isNaN(num) && rankedBtns[num - 1]) ||
+            rankedBtns.find((b) => b.text.toLowerCase().includes(String(answer).trim().toLowerCase()));
           if (chosen) {
             record.button = chosen.text;
             finishStep();
@@ -2055,8 +2064,12 @@ async function httpSetup(opts, discovery) {
     const buttons = form.buttons.length ? form.buttons
       : [{ idx: 0, text: 'Submit', type: 'submit', name: '', value: '' }];
     let btn = null;
-    if (askButton) {
-      btn = await askButton(buttons, info, { recheck: step === 1 });
+    // HTTP form ke button form ke andar hi hote hain — ek saaf ho to
+    // khud chun lo, warna seemit options.
+    const httpBtns = buttons.map((b) => ({ ...b, inForm: true, zone: 'form', tag: 'button' }));
+    btn = autoPickButton(httpBtns);
+    if (!btn && askButton) {
+      btn = await askButton(rankButtons(httpBtns).length ? rankButtons(httpBtns) : httpBtns.slice(0, 5), info, { recheck: step === 1 });
       if (!btn) return finish({ ok: false, httpFinal: true, summary: privacy.issueMessage('cancel ho gaya') });
       if (btn.recheck) {
         if (step === 1 && rechecks < 2) {

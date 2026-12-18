@@ -103,7 +103,18 @@ function inspectFrameInPage({ fieldBase, btnBase }) {
       seenBtnText.add(key);
       const idx = btnBase + buttons.length;
       el.setAttribute('data-sfb-btn', String(idx));
-      buttons.push({ idx, text: text.slice(0, 60), type: (el.getAttribute('type') || '').toLowerCase() });
+      // Masked prakar/ginti ke liye: button form ke andar hai ya
+      // nav/footer/header me — options chunne me yahi sabse bada
+      // sanket hai (2026-12-18: 11 button options ja rahe the).
+      const zone = el.closest('nav, [role=navigation]') ? 'nav'
+        : el.closest('footer, [role=contentinfo]') ? 'footer'
+        : el.closest('header, [role=banner]') ? 'header'
+        : el.closest('form') ? 'form' : 'page';
+      buttons.push({ idx, text: text.slice(0, 60),
+        type: (el.getAttribute('type') || '').toLowerCase(),
+        tag: el.tagName.toLowerCase(),
+        role: (el.getAttribute('role') || '').toLowerCase(),
+        inForm: zone === 'form', zone });
     };
     // Asli button/link ke saath role/onclick wale bhi — kai site par
     // "button" asal me div/span hota hai, pehle wahi miss ho jata tha
@@ -449,17 +460,49 @@ function promptFor(field) {
   return `✍️ ${label} bhejo:`;
 }
 
-const NEXT_RE = /submit|next|continue|proceed|verify|send otp|get otp|register|sign ?up|log ?in|confirm|done|aage|bhejo|create( new)? account|activate|allow|accept|agree|get started/i;
+const NEXT_RE = /submit|next|continue|proceed|verify|send otp|get otp|register|sign ?up|sign ?in|log ?in|confirm|done|aage|bhejo|create( new)? account|activate|allow|accept|agree|get started|join|start now|open account/i;
 const AVOID_RE = /resend|retake|camera|forgot|back|cancel|skip|log ?in karo|sign ?up karo|privacy|terms|about|help|contact|^home$|\(icon button\)/i;
+
+// Button options seemit + sahi kram (2026-12-18): pehle page ke saare
+// link/nav/menu bhi button ban kar 11-12 options admin ko ja rahe the,
+// galat chunne par setup fail. Ab sirf form se jude / submit / aage
+// badhne wale, zyada se zyada 5, sabse sahi pehle. Nav/footer/header/
+// menu/tab/icon/avoid wale bahar. Text log me nahi, sirf ginti.
+function buttonScore(b) {
+  const text = String(b.text || '').trim();
+  if (!text || text === '(icon button)') return -100;
+  if (['nav', 'footer', 'header'].includes(b.zone)) return -100;
+  if (['menuitem', 'tab', 'option'].includes(b.role)) return -100;
+  if (AVOID_RE.test(text)) return -100;
+  let score = 0;
+  if (b.type === 'submit') score += 50;
+  if (b.inForm || b.zone === 'form') score += 40;
+  if (/^(verify|next|continue|submit|sign ?up|confirm|send otp|verify otp|verify and activate|create new account|register|proceed|done)$/i.test(text)) score += 45;
+  else if (NEXT_RE.test(text)) score += 35;
+  if (b.tag === 'button' || b.tag === 'input') score += 10;
+  else if (b.role === 'button') score += 5;
+  else if (b.tag === 'a') score -= 25; // plain link aam taur par nav hota hai
+  if (text.length > 40) score -= 15;
+  return score;
+}
+function rankButtons(buttons, limit = 5) {
+  return (buttons || [])
+    .map((b) => ({ ...b, score: buttonScore(b) }))
+    .filter((b) => b.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+}
+// Ek saaf button ho to setup me sawaal hi na puuchho: akela candidate,
+// ya sabse upar wala dusre se bahut aage aur pakka submit/aage wala.
+function autoPickButton(buttons) {
+  const ranked = rankButtons(buttons);
+  if (!ranked.length) return null;
+  if (ranked.length === 1) return ranked[0];
+  if (ranked[0].score >= 75 && ranked[0].score - ranked[1].score >= 30) return ranked[0];
+  return null;
+}
 function pickButton(buttons) {
-  if (!buttons.length) return null;
-  const usable = buttons.filter((b) => !AVOID_RE.test(b.text));
-  const pool = usable.length ? usable : buttons;
-  return pool.find((b) => b.type === 'submit' && NEXT_RE.test(b.text)) ||
-         pool.find((b) => /^(verify|next|continue|submit|sign ?up|confirm|send otp|verify otp|verify and activate|create new account)$/i.test(b.text.trim())) ||
-         pool.find((b) => NEXT_RE.test(b.text)) ||
-         pool.find((b) => b.type === 'submit') ||
-         (pool.length === 1 ? pool[0] : null);
+  return autoPickButton(buttons) || rankButtons(buttons)[0] || null;
 }
 
-module.exports = { inspectPage, classifyField, fieldKindUnclear, promptFor, pickButton };
+module.exports = { inspectPage, classifyField, fieldKindUnclear, promptFor, pickButton, rankButtons, autoPickButton, buttonScore };

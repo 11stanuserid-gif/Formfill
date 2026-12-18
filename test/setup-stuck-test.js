@@ -154,8 +154,12 @@ async function main() {
     ask: async (prompt, field) => (field.kind === 'email' ? 'join.test@example.com' : 'test'),
   });
   check('div-button wale page par setup pura hua', join.ok === true, join.summary);
-  check('button options admin ko mile (div wala bhi)',
-    offered.length > 0 && offered[0].some((t) => /Join Now SecretBtn/.test(t)),
+  // 2026-12-18: ek saaf button ho to bot khud chunta hai, sawaal nahi;
+  // options aayein to seemit aur nav bahar.
+  check('ek saaf div-button khud chuna ya seemit options mile',
+    (offered.length === 0 && !!(join.steps && /Join Now/.test(join.steps[0].button || ''))) ||
+    (offered[0].length <= 5 && offered[0].some((t) => /Join Now SecretBtn/.test(t)) &&
+     !offered[0].some((t) => /SecretNav/.test(t))),
     JSON.stringify(offered[0] || []));
   check('chuna hua button step me save hua',
     !!(join.steps && join.steps[0] && /Join Now/.test(join.steps[0].button || '')),
@@ -285,8 +289,10 @@ async function main() {
     },
     ask: async (prompt, field) => (field.kind === 'email' ? 'shadow.test@example.com' : 'test'),
   });
-  check('shadow DOM button options me aaya',
-    shadowOffered.flat().some((t) => /Join Shadow/.test(t)), JSON.stringify(shadowOffered));
+  check('shadow DOM button khud chuna ya options me aaya',
+    shadowOffered.flat().some((t) => /Join Shadow/.test(t)) ||
+    !!(shadow.steps && shadow.steps.some((st) => /Join Shadow/.test(st.button || ''))),
+    JSON.stringify(shadowOffered));
   check('shadow DOM wale page par setup pura hua', shadow.ok === true, shadow.summary);
 
   console.log = origLog;
