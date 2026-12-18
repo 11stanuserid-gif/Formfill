@@ -369,8 +369,35 @@ function telegramOpts() {
   return tg;
 }
 
+// Error message log ke liye saaf karo — site/link/email/token kabhi log me nahi.
+function scrubBotError(e) {
+  return String((e && e.message) || e || 'unknown')
+    .replace(/https?:\/\/\S+/gi, '[link]')
+    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]')
+    .replace(/\b\d{6,}:[A-Za-z0-9_-]{20,}\b/g, '[token]')
+    .slice(0, 200);
+}
+
 function createBot(token) {
-  const bot = new Telegraf(token, { telegram: telegramOpts() });
+  // handlerTimeout Infinity (2026-12-18 fix): Telegraf ka default 90s hai.
+  // Setup/manual/bulk handler user ke jawab ka intezaar karte hue 90s se
+  // lamba chalta hai — timeout phat-te hi polling band ho jati thi aur bot
+  // mara lagta tha (service active, website 200, bot chup). Lambe run ka
+  // apna timeout pehle se hai (RUN-408), isliye yahan koi cap nahi.
+  const bot = new Telegraf(token, { telegram: telegramOpts(), handlerTimeout: Infinity });
+
+  // Handler error par polling kabhi na mare (2026-12-18): default Telegraf
+  // error ko rethrow karke polling band kar deta tha aur poora update
+  // (site text samet) log me chhapta tha. Ab sirf saaf error line log hogi,
+  // user ko chhota message jayega, bot jawab deta rahega.
+  bot.catch(async (err, ctx) => {
+    console.log(`[bot] handler error: ${scrubBotError(err)}`);
+    try {
+      if (ctx && ctx.chat) {
+        await ctx.reply('⚠️ Kuch gadbad ho gayi, lekin bot chalu hai. Dobara try karo ya /start bhejo.');
+      }
+    } catch (_) {}
+  });
 
   // Mark the channel gate passed AND pay the referrer (2026-12-10 fix:
   // referral was "not working" because the +5 was only paid on the
@@ -1488,12 +1515,27 @@ function createBot(token) {
   // startup (e.g. egress proxy dropping the TLS handshake to api.telegram.org)
   // used to leave the process running with a DEAD bot — the service looked
   // "active" but never polled. Now it retries every 10s until it connects.
+  // Polling gire to khud dobara judo (2026-12-18): backoff 5s -> 60s cap,
+  // judte hi backoff reset. Ek samay par ek hi launch koshish.
+  let launchDelayMs = Number(process.env.BOT_LAUNCH_RETRY_MS) || 5000;
+  let launching = false;
   const launchBot = () => {
-    bot.launch({ allowedUpdates: ['message', 'callback_query', 'chat_member'] }).then(() => {
-      console.log('[bot] Telegram bot started.');
+    if (launching) return;
+    launching = true;
+    bot.launch(
+      { allowedUpdates: ['message', 'callback_query', 'chat_member'] },
+      () => {
+        launchDelayMs = Number(process.env.BOT_LAUNCH_RETRY_MS) || 5000;
+        console.log('[bot] Telegram bot started (polling chalu).');
+      }
+    ).then(() => {
+      launching = false;
+      console.log('[bot] polling band hua (stop manga gaya).');
     }).catch((e) => {
-      console.log(`[bot] FAILED to start (check BOT_TOKEN): ${e.message} — retrying in 10s`);
-      setTimeout(launchBot, 10000);
+      launching = false;
+      console.log(`[bot] polling band (${scrubBotError(e)}) — ${Math.round(launchDelayMs / 1000)}s me dobara jud raha hoon`);
+      setTimeout(launchBot, launchDelayMs);
+      launchDelayMs = Math.min(launchDelayMs * 2, 60000);
     });
   };
   // Backfill win flags for old successful orders (one-time, idempotent)
