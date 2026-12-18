@@ -33,6 +33,21 @@ function newSessionId() {
   return `create-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+// Tunnel flap retry (2026-12-18, Arbaz/server: flap 30-60s ka hota
+// hai): turant-turant retry saari koshish flap ke andar hi jala deti
+// thi (0.4s me PAGE-408 x5). Ab retry se pehle ruk kar, nayi line
+// (rotate + jahan session bandha na ho wahan naya session) se try.
+// Samay cap caller ke budget ke andar rehta hai; POST kabhi retry
+// nahi (dohra submit/account ka khatra). Test env se chhota hota hai.
+const FLAP_BASE_MS = Number(process.env.CREATE_FLAP_RETRY_MS) || 4000;
+function flapDelayMs(retryNo, rtype) {
+  // retryNo 2 = pehli retry. Document/fetch: 4s, 8s; script: 2s.
+  const base = rtype === 'script' || rtype === 'stylesheet'
+    ? FLAP_BASE_MS / 2 : FLAP_BASE_MS;
+  return Math.min(12000, base * Math.max(1, retryNo - 1));
+}
+
 // Multipart body ko API ke {form, files} shape me todo (photo upload).
 function parseMultipart(buf, contentType) {
   const m = /boundary=(?:"([^"]+)"|([^;]+))/.exec(contentType || '');
@@ -339,7 +354,7 @@ function createProxySession(profile, kind) {
   };
   const stats = { req: 0, scriptOk: 0, scriptFail: 0, scriptTrunc: 0,
     docBytes: 0, docScripts: 0, docIntegrity: 0, junk: 0, truncRetry: 0,
-    outerFail: 0, docRetry: 0, shell103: 0, types: {} };
+    outerFail: 0, docRetry: 0, shell103: 0, flapRetry: 0, types: {} };
 
   async function handle(route, context) {
     const req = route.request();
@@ -442,7 +457,9 @@ function createProxySession(profile, kind) {
         for (let t = 1; t <= maxTry; t++) {
           if (t > 1) {
             payload.rotate = true;
+            stats.flapRetry++;
             if (rtype === 'document') stats.docRetry++;
+            await sleepMs(flapDelayMs(t, rtype));
           }
           o = await fetchOnce();
           if (o && isEarlyHintsShell(o)) { stats.shell103++; o = null; }
@@ -608,7 +625,14 @@ async function fetchViaProxy(kind, url, { method = 'GET', headers = {}, body = n
   const tries = Math.max(1, Math.min(3,
     maxTry == null ? (method === 'GET' ? 3 : 1) : maxTry));
   for (let t = 1; t <= tries; t++) {
-    if (t > 1) payload.rotate = true;
+    if (t > 1) {
+      payload.rotate = true;
+      // Session bandha na ho (discovery/fresh page) to naya session =
+      // pakki nayi line. Bandha session (cookie/CSRF) wahi rahega,
+      // sirf rotate se line badlegi.
+      if (!session) payload.session = newSessionId();
+      await sleepMs(flapDelayMs(t, 'document'));
+    }
     const out = await fetchViaProxyOnce(cfg, payload, timeoutSec).catch(() => null);
     if (out) return out;
   }
@@ -653,4 +677,4 @@ async function fetchViaProxyOnce(cfg, payload, timeoutSec) {
   } catch (_) { return null; }
 }
 
-module.exports = { proxyConfig, createProxySession, fetchViaProxy, parseMultipart, parseSetCookie, parseRawHttpResponse, isJunkRequest, isTruncated, sanitizeProxyHeaders, isEarlyHintsShell, cacheStats };
+module.exports = { proxyConfig, createProxySession, fetchViaProxy, flapDelayMs, parseMultipart, parseSetCookie, parseRawHttpResponse, isJunkRequest, isTruncated, sanitizeProxyHeaders, isEarlyHintsShell, cacheStats };

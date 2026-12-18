@@ -41,6 +41,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const GOTO_TIMEOUT_MS = Number(process.env.CREATE_GOTO_TIMEOUT_MS) || 40000;
 const SETTLE_MS = Number(process.env.CREATE_SETTLE_MS) || 30000;
 const RETRY_DELAY_MS = Number(process.env.CREATE_RETRY_DELAY_MS) || 600;
+// Tunnel flap rukna (2026-12-18): koshish jaldi mare to 6s/12s/18s
+// ruk kar nayi line, discovery dusra round 12s baad. Test env chhota.
+const FLAP_WAIT_MS = Number(process.env.CREATE_FLAP_WAIT_MS) || 6000;
+const FLAP_ROUND_MS = Number(process.env.CREATE_FLAP_ROUND_MS) || 12000;
 // Page aadha load ho / form der se aaye to admin ko "dobara" likhne ki
 // majboori na ho: bot khud 2 baar ruk kar phir check karta hai.
 const RECHECK_MS = Number(process.env.CREATE_RECHECK_MS) || 1200;
@@ -476,6 +480,7 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
         break;
       }
       attemptTotal++;
+      const attemptStartedAt = Date.now();
       if (tried && !tried.includes(route.label)) tried.push(route.label);
       if (onAttempt) { try { onAttempt(attemptTotal, route); } catch (_) {} }
       if (progress) {
@@ -531,7 +536,24 @@ async function navigate(context, page, rawUrl, { freshContext = false, savedRout
           if (ctx) await ctx.close().catch(() => {});
         }
       }
-      if (Date.now() - navStartedAt < NAV_BUDGET_MS) await sleep(RETRY_DELAY_MS);
+      // Tunnel flap (30-60s) me turant agli koshish bhi maregi:
+      // koshish jaldi fail hui ho (proxy/tunnel band ka sanket) to
+      // 6s/12s/18s ruk kar nayi line se jao, kul budget ke andar.
+      // Dheemi koshish (form der se) par sirf chhota rukna.
+      const elapsedNav = Date.now() - navStartedAt;
+      if (elapsedNav < NAV_BUDGET_MS && attemptTotal < totalAttempts) {
+        const fastFail = Date.now() - attemptStartedAt < 25000;
+        const flapWait = fastFail
+          ? Math.min(FLAP_WAIT_MS * 3, FLAP_WAIT_MS * attemptTotal) : RETRY_DELAY_MS;
+        const wait = Math.min(flapWait,
+          Math.max(0, NAV_BUDGET_MS - elapsedNav - 10000));
+        if (wait > RETRY_DELAY_MS && progress) {
+          try {
+            await progress(`⏳ Proxy/tunnel atka lagta hai — ${Math.round(wait / 1000)} second ruk kar nayi line se phir try karunga...`);
+          } catch (_) {}
+        }
+        if (wait > 0) await sleep(wait);
+      }
     }
     if (Date.now() - navStartedAt >= NAV_BUDGET_MS) break;
   }
@@ -1692,13 +1714,20 @@ async function discoverHttpForm(rawUrl, { tryAllRoutes = false } = {}) {
   const kinds = ['us', 'in'].filter((k) => createProxy.proxyConfig(k).configured);
   const routesTried = [];
   let last = null;
+  const discStartedAt = Date.now();
+  // Tunnel flap: dono route proxy-fail (status 0) dein to 12s ruk kar
+  // ek round aur, nayi line/session se — flap 30-60s me nikal jata
+  // hai. SPA/block (page aaya) par dusra round nahi, samay barbaad.
+  // Kul cap: dusra round sirf jab pehla 35s ke andar khatm hua ho.
+  for (let round = 1; round <= 2; round++) {
+  let proxyFailOnly = kinds.length > 0;
   for (const kind of kinds) {
     const label = kind === 'us' ? 'US proxy' : 'proxy';
     if (!routesTried.includes(label)) routesTried.push(label);
     const t0 = Date.now();
     // Safal discovery 3-8s me aati hai; kharab line ko 12s se zyada
     // mat pakdo, dusri koshish nayi line se, phir backup route.
-    const res = await fetchPageViaProxy(kind, url, { timeoutSec: 12, maxTry: 2 });
+    const res = await fetchPageViaProxy(kind, url, round === 1 ? { timeoutSec: 12, maxTry: 2 } : { timeoutSec: 8, maxTry: 1 });
     const ms = Date.now() - t0;
     if (!res) {
       console.log(`[create] http discovery kind=${kind} fail ms=${ms}`);
@@ -1717,6 +1746,7 @@ async function discoverHttpForm(rawUrl, { tryAllRoutes = false } = {}) {
       session: res.session, cookies: res.cookies, routesTried,
       attempts: routesTried.length, diag: info.diag,
     };
+    proxyFailOnly = false;
     if (usable) return last;
     // Saaf 200 SPA page (form/input hi nahi): dusra proxy bhi wahi
     // dega, samay barbaad mat karo — browser raasta chalega. Block/
@@ -1726,7 +1756,12 @@ async function discoverHttpForm(rawUrl, { tryAllRoutes = false } = {}) {
     // seedha browser raaste par jao. Block/checking ho tabhi backup.
     const spaShell = res.status < 400 &&
       !(info.challenge && (info.challenge.verifyHuman || info.challenge.blocked));
-    if (spaShell && !tryAllRoutes) break;
+    if (spaShell && !tryAllRoutes) { proxyFailOnly = false; break; }
+  }
+  if (!proxyFailOnly || round === 2) break;
+  if (Date.now() - discStartedAt > 35000) break;
+  console.log('[create] http discovery proxy-fail — flap ruk kar dusra round');
+  await sleep(FLAP_ROUND_MS);
   }
   return last || { usable: false, status: 0, ms: 0, routesTried, attempts: 0 };
 }
@@ -2123,7 +2158,11 @@ async function tryDirectReplay(opts) {
     let method = df.method || 'post';
     let enctype = df.enctype;
     if (needsFreshPage) {
-      if (!pageRes || pageRes.status >= 400) continue; // agla proxy, naya IP
+      if (!pageRes || pageRes.status >= 400) {
+        // Tunnel flap ho to turant backup bhi marega: ruk kar jao.
+        if (kind !== kinds[kinds.length - 1]) await sleep(FLAP_WAIT_MS);
+        continue; // agla proxy, naya IP
+      }
       session = pageRes.session; cookies = pageRes.cookies || '';
       const info = httpForm.parsePage(pageRes.body, pageRes.url);
       const match = info.forms.find((f) => f.action === df.action) ||
@@ -2212,6 +2251,7 @@ async function runCreate(opts) {
     if (direct) return direct;
   }
   if (opts.mode === 'setup' && process.env.CREATE_HTTP_FIRST !== '0') {
+    const setupStartedAt = Date.now();
     let httpSetupTried = false;
     try {
       await opts.progress('🛠 Setup: page seedha proxy se check kar raha hoon (browser se tez)...');
@@ -2232,7 +2272,10 @@ async function runCreate(opts) {
     if (browserResult.ok || httpSetupTried) return browserResult;
     // Browser PAGE-408/FORM-404 par atka: HTTP ek baar phir, saare
     // proxy raaste (US -> Telangana), har koshish naya session.
-    if (/code: (PAGE-408|FORM-404|PAGE-204)/.test(String(browserResult.summary || ''))) {
+    // Kul samay cap: browser lamba atka ho (tunnel der tak down) to
+    // upar se HTTP round aur mat jodo — 283s wala chakkar na bane.
+    if (Date.now() - setupStartedAt < 120000 &&
+        /code: (PAGE-408|FORM-404|PAGE-204)/.test(String(browserResult.summary || ''))) {
       const retry = await discoverHttpForm(opts.site.url, { tryAllRoutes: true }).catch(() => null);
       if (retry && retry.usable) {
         try {
@@ -2249,7 +2292,8 @@ async function runCreate(opts) {
   if (first.ok || !first.retryable || opts.mode === 'setup' || opts.mode === 'manual') return first;
   // Replay me transport fail (kuch manga hi nahi) to ek baar fresh
   // context se dobara — point sirf final result par ek baar katega.
-  try { await opts.progress('🔁 Page/IP par dikkat aayi, khud dobara try kar raha hoon (point sirf ek baar katega)...'); } catch (_) {}
+  try { await opts.progress('🔁 Page/IP par dikkat aayi, thoda ruk kar khud dobara try kar raha hoon (point sirf ek baar katega)...'); } catch (_) {}
+  await sleep(FLAP_ROUND_MS); // tunnel flap nikalne do, phir nayi line
   const second = await runAttempt(first.route
     ? { ...opts, site: { ...opts.site, route: first.route } } : opts);
   return { ...second, retried: true };
