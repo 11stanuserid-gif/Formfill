@@ -70,6 +70,20 @@ function fakeCtx(id, text, replies) {
   ok(ansReplies.some((t) => t.includes('mil gaya')), 'turant ack gaya');
   ok(!ansReplies.join(' ').includes('mock@example.com'), 'ack me email value nahi');
 
+  // 4b) Screenshot wali haalat: email_or_mobile field, email bhejo
+  const replies2 = [];
+  const askCtx2 = fakeCtx(111, null, replies2);
+  const answer2P = api.makeAsk(askCtx2)('Email/number bhejo:', { kind: 'email_or_mobile' });
+  await new Promise((r) => setTimeout(r, 20));
+  const ans2Replies = [];
+  await textHandler(fakeCtx(111, 'mock2@example.com', ans2Replies), next);
+  const answer2 = await Promise.race([
+    answer2P, new Promise((_, rej) => setTimeout(() => rej(new Error('jawab atka')), 2000)),
+  ]);
+  ok(answer2 === 'mock2@example.com', 'email_or_mobile: email engine tak pahuncha');
+  ok(ans2Replies.some((t) => t.includes('Email/number mil gaya')), 'email_or_mobile: turant ack gaya');
+  ok(!ans2Replies.join(' ').includes('mock2@example.com'), 'email_or_mobile: ack me value nahi');
+
   // 5) Button waiter bhi timer-gadbad se na gire
   const btnReplies = [];
   const btnCtx = fakeCtx(111, null, btnReplies);

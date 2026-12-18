@@ -821,6 +821,7 @@ async function solveCaptchaStep(page, info, progress, state) {
     const token = await pf.take();
     if (token) {
       await injectToken(page, cap.kind, token);
+      if (state) state.lastCaptcha = { kind: cap.kind, sitekey: cap.sitekey, solveUrl: cap.solveUrl || info.url, solvedAt: pf.solvedAt || Date.now() };
       await progress('✅ Captcha Arkose API se solve ho gaya.');
       console.log(`[timing] captcha=${Date.now() - capT0}ms prefetch=1`);
       return 'solved';
@@ -835,6 +836,7 @@ async function solveCaptchaStep(page, info, progress, state) {
     if (token) {
       if (state) state.count++;
       await injectToken(page, cap.kind, token);
+      if (state) state.lastCaptcha = { kind: cap.kind, sitekey: cap.sitekey, solveUrl: cap.solveUrl || info.url, solvedAt: Date.now() };
       await progress('✅ Captcha Arkose API se solve ho gaya.');
       console.log(`[timing] captcha=${Date.now() - capT0}ms prefetch=0`);
       return 'solved';
@@ -842,6 +844,24 @@ async function solveCaptchaStep(page, info, progress, state) {
   }
   console.log(`[timing] captcha=${Date.now() - capT0}ms failed=1`);
   return 'failed';
+}
+
+// Token purana ho gaya ho (setup me button chunne me samay laga) to
+// submit se just pehle fresh solve + inject. Return true = aage badho.
+async function refreshCaptchaIfStale(page, progress, state) {
+  const last = state && state.lastCaptcha;
+  if (!last || Date.now() - last.solvedAt <= 100000) return true;
+  await progress('🧩 Captcha token purana ho gaya — submit se pehle fresh solve kar raha hoon...');
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const token = await solveCaptcha(last.kind, last.sitekey, last.solveUrl);
+    if (token) {
+      await injectToken(page, last.kind, token);
+      last.solvedAt = Date.now();
+      await progress('✅ Fresh captcha token lag gaya.');
+      return true;
+    }
+  }
+  return false;
 }
 
 // Recorded step me is field ka source dhundho (kind + name/label match).
@@ -1395,7 +1415,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         // Sirf captcha + button wala page
         if (info.captcha && info.captcha.sitekey && !/test|local|demo/i.test(info.captcha.sitekey)) {
           const solved = await solveCaptchaStep(page, info, progress, captchaState);
-          if ((solved === 'failed' || solved === 'limit') && info.captcha.kind === 'recaptcha') {
+          if (solved === 'failed' || solved === 'limit') {
             const shot = await shotOf(page);
             return finish({ ok: false, screenshot: shot, steps, account,
               summary: privacy.issueMessage('captcha solve nahi hua') });
@@ -1584,7 +1604,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       }
 
       const captchaResult = await solveCaptchaStep(page, info, progress, captchaState);
-      if ((captchaResult === 'failed' || captchaResult === 'limit') && info.captcha && info.captcha.kind === 'recaptcha') {
+      if (captchaResult === 'failed' || captchaResult === 'limit') {
         const shot = await shotOf(page);
         return finish({ ok: false, screenshot: shot, steps, account,
           summary: privacy.issueMessage('captcha solve nahi hua') });
@@ -1675,6 +1695,11 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       if (pacedMs > 0) await page.waitForTimeout(pacedMs);
       record.button = btn.text;
       finishStep();
+      if (!(await refreshCaptchaIfStale(page, progress, captchaState))) {
+        const shot = await shotOf(page);
+        return finish({ ok: false, screenshot: shot, steps, account,
+          summary: privacy.issueMessage('captcha solve nahi hua') });
+      }
       await progress('▶️ Submit / aage wala button dabaa raha hoon...');
       const sigOf = () => page.evaluate(() =>
         location.href + '|' + (document.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 800) +
@@ -1961,9 +1986,11 @@ async function httpSetup(opts, discovery) {
     // Captcha token background me Arkose API se (sawaal poochhte-poochhte
     // ready) — bot khud checkbox kabhi nahi dabata.
     let captchaPromise = null;
+    let captchaSolvedAt = 0;
     if (cap && cap.sitekey && !/test|local|demo/i.test(cap.sitekey)) {
       await progress('🧩 Captcha background me Arkose API se solve kar raha hoon...');
       captchaPromise = solveCaptcha(cap.kind, cap.sitekey, cap.solveUrl || pageUrl)
+        .then((t) => { if (t) captchaSolvedAt = Date.now(); return t; })
         .catch(() => null);
     }
     // Radio group ek sawaal me: ek hi naam wale radio ek field banein.
@@ -2056,7 +2083,14 @@ async function httpSetup(opts, discovery) {
       record.directForm.buttonValue = btn.value || '';
     }
     if (captchaPromise) {
-      const token = await captchaPromise;
+      let token = await captchaPromise;
+      // Jawab dene me samay laga ho to token purana — submit se just
+      // pehle fresh solve (ek retry bhi). Bina token submit kabhi nahi.
+      if (!token || Date.now() - captchaSolvedAt > 100000) {
+        await progress('🧩 Captcha token fresh solve kar raha hoon (submit se pehle)...');
+        token = await solveCaptcha(cap.kind, cap.sitekey, cap.solveUrl || pageUrl).catch(() => null)
+          || await solveCaptcha(cap.kind, cap.sitekey, cap.solveUrl || pageUrl).catch(() => null);
+      }
       if (!token) {
         return finish({ ok: false, httpFinal: true, summary: privacy.issueMessage('captcha solve nahi hua') });
       }
@@ -2302,6 +2336,14 @@ async function tryDirectReplay(opts) {
     }
     // Block wala jawab saaf reject hai — Telangana backup se naya IP try.
     if ((res.status === 403 || res.status === 429) && kind !== kinds[kinds.length - 1]) continue;
+    // Captcha/security-check reject: account bana nahi, saaf reject hai —
+    // nayi line se fresh token ke saath ek baar aur (loop har baar
+    // fresh solve karta hai).
+    if (step.captchaSitekey && kind !== kinds[kinds.length - 1] &&
+        /security check|captcha|turnstile/i.test(httpForm.stripTags(res.body || '').slice(0, 2000))) {
+      await progress('🧩 Site ne captcha token nahi maana — nayi line se fresh token lekar dobara try kar raha hoon...');
+      continue;
+    }
     return null;
   }
   return null;

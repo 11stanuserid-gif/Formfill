@@ -3,8 +3,10 @@
 // Asli captcha (reCAPTCHA/Turnstile/hCaptcha) bot KHUD solve nahi karta —
 // checkbox/iframe click bilkul nahi. Sirf Arbaz ki Arkose API se token
 // laakar page me inject karta hai:
-//   POST {ARKOSE_BASE}/v1/solve {gate, sitekey, url, async:true}
-//   GET  {ARKOSE_BASE}/v1/solve/:id  -> {status:'solved', token}
+//   POST {ARKOSE_BASE}/v1/solve {type, pageurl, sitekey, sync:true}
+//     -> {status:'done', token}  (Arkose ka asal shape; purana
+//     SolveGate wala {gate,url,async} shape Arkose pageurl na milne
+//     par reject kar deta tha — Turnstile token kabhi aata hi nahi tha)
 // Key admin Keys wali hi hai (ARKOSE_CAPTCHA_KEY).
 const config = require('./config');
 const privacy = require('./privacy');
@@ -16,16 +18,20 @@ function solverConfig() {
   };
 }
 
+function buildSolvePayload(kind, sitekey, url) {
+  const type = kind === 'recaptcha' ? 'recaptcha_v2' : kind; // turnstile | hcaptcha | recaptcha_v2
+  return { type, pageurl: url, sitekey, sync: true };
+}
+
 async function solveWith(base, key, kind, sitekey, url) {
-  const gate = kind === 'recaptcha' ? 'recaptcha' : kind; // turnstile | hcaptcha | recaptcha
   const res = await fetch(`${base}/v1/solve`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
-    body: JSON.stringify({ gate, sitekey, url, async: true }),
-    signal: AbortSignal.timeout(30000),
+    body: JSON.stringify(buildSolvePayload(kind, sitekey, url)),
+    signal: AbortSignal.timeout(180000), // sync solve: server ruk kar token deta hai
   });
   const data = await res.json().catch(() => ({}));
-  if (data.token) return data.token;
+  if (data.token && data.status !== 'failed') return data.token;
   const id = data.id || data.job_id;
   if (!id) throw new Error(`solver rejected (${res.status})${data.error ? ': ' + data.error : ''}`);
   const deadline = Date.now() + 120000;
@@ -37,7 +43,7 @@ async function solveWith(base, key, kind, sitekey, url) {
       headers: { 'X-API-Key': key }, signal: AbortSignal.timeout(30000),
     });
     const p = await poll.json().catch(() => ({}));
-    if (p.status === 'solved' && p.token) return p.token;
+    if ((p.status === 'solved' || p.status === 'done') && p.token) return p.token;
     if (p.status === 'failed') throw new Error(`solver failed${p.error ? ': ' + p.error : ''}`);
   }
   throw new Error('solver timeout');
@@ -87,8 +93,9 @@ async function injectToken(page, kind, token) {
         // late/blocked, ya dusra widget checkpoint par hai) — naya
         // textarea USI widget me banao. Chhupe hue purane widget ka
         // textarea bharne se page ko token milega hi nahi.
-        const host = [...document.querySelectorAll('.g-recaptcha, .h-captcha, .cf-turnstile')]
-          .find(visible);
+        const hostSel = kind === 'turnstile' ? '.cf-turnstile'
+          : kind === 'hcaptcha' ? '.h-captcha' : '.g-recaptcha';
+        const host = [...document.querySelectorAll(hostSel)].find(visible);
         el = document.createElement('textarea');
         el.name = name; el.style.display = 'none';
         (host || document.body).appendChild(el);
@@ -144,4 +151,4 @@ function startCaptchaPrefetch(kind, sitekey, url) {
   };
 }
 
-module.exports = { solveCaptcha, injectToken, startCaptchaPrefetch, isTokenFresh, TOKEN_MAX_AGE_MS };
+module.exports = { solveCaptcha, injectToken, startCaptchaPrefetch, isTokenFresh, TOKEN_MAX_AGE_MS, buildSolvePayload };
