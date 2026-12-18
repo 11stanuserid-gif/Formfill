@@ -736,7 +736,13 @@ function setupCreate(bot, deps) {
       return;
     }
     if (!(await canCreate(ctx, 1))) return;
-    await runAndReport(ctx, site, 'replay');
+    // Handler se alag chalao (2026-12-18 ASAL JAD): Telegraf polling
+    // ek batch ke saare handler khatm hone par hi agla getUpdates
+    // karta hai. Run ko handler me await karne se user ka jawab
+    // (email/OTP) Telegram par hi atka rehta tha, bot tak aata hi
+    // nahi tha — mock test me polling nahi hoti isliye pass tha.
+    runAndReport(ctx, site, 'replay')
+      .catch((e) => console.log('[create] replay fail:', privacy.issueMessage(e && e.message)));
   });
 
   // --- Bulk ------------------------------------------------------------
@@ -1390,16 +1396,22 @@ function setupCreate(bot, deps) {
         if (!s) return showSites(ctx);
         if (s.locked) { await ctx.reply(lockedText); return showPrivacy(ctx); }
         await ctx.reply(`🛠 "${dn(s, 'admin')}" ka setup shuru kar raha hoon. Bot page dekh kar ek-ek cheez mangega, kaunsa button dabana hai tum chunna.`);
-        await runAndReport(ctx, s, 'setup');
-        return showSiteDetail(ctx, s.id);
+        // Handler se alag (polling-jad, upar dekho) — jawab wale
+        // update tabhi aayenge jab ye handler khatm ho.
+        runAndReport(ctx, s, 'setup')
+          .then(() => showSiteDetail(ctx, s.id))
+          .catch((e) => console.log('[create] setup fail:', privacy.issueMessage(e && e.message)));
+        return;
       }
       if (action === 'test') {
         const s = createSites.getSite(Number(param));
         if (!s || !s.ready) return showSites(ctx);
         if (s.locked) { await ctx.reply(lockedText); return showPrivacy(ctx); }
         await ctx.reply(`▶️ "${dn(s, 'admin')}" par test account bana raha hoon (point nahi katega)...`);
-        await runAndReport(ctx, s, 'replay', { audience: 'admin' });
-        return showSiteDetail(ctx, s.id);
+        runAndReport(ctx, s, 'replay', { audience: 'admin' })
+          .then(() => showSiteDetail(ctx, s.id))
+          .catch((e) => console.log('[create] test fail:', privacy.issueMessage(e && e.message)));
+        return;
       }
       if (action === 'email') return showEmail(ctx);
       if (action === 'emailauth') {
@@ -1527,6 +1539,12 @@ function setupCreate(bot, deps) {
   // text handler se PEHLE chalta hai (setupCreate pehle register hota hai).
   bot.on('text', async (ctx, next) => {
     const text = (ctx.message.text || '').trim();
+    // Masked arrival log (2026-12-18): flow chal raha ho to sirf ye
+    // dikhe ki text update bot tak aaya aur waiter tha ya nahi —
+    // value/ID kabhi nahi. Isse polling-atkan turant pakdi jayegi.
+    if (isCreateFlowActive(ctx.from.id)) {
+      console.log(`[create] text update aaya waiter=${waiters.has(ctx.from.id) ? 'haan' : 'naa'}`);
+    }
     // Admin panel input (site naam/link, email API value)
     if (isAdmin(ctx) && adminInput.has(ctx.from.id) && !waiters.has(ctx.from.id) && !text.startsWith('/')) {
       const st = adminInput.get(ctx.from.id);
@@ -1589,7 +1607,12 @@ function setupCreate(bot, deps) {
           const site = createSites.addSite({ name: st.name, url: normalizeUrl(text), createdBy: ctx.from.id });
           await ctx.reply(
             `✅ Site add ho gayi: ${dn(site, 'admin')} (details encrypted save hui hain)\n\n🛠 Ab setup shuru kar raha hoon — bot page dekh kar ek-ek cheez mangega, kaunsa button dabana hai tum chunna. Ye setup ek hi martaba hoga.`);
-          await runAndReport(ctx, site, 'setup');
+          // Handler se alag chalao (2026-12-18 ASAL JAD): Telegraf
+          // polling batch ke handler khatm hone par hi agla update
+          // lata hai — setup await karne se email wala jawab
+          // Telegram par atka raha, bot tak pahuncha hi nahi.
+          runAndReport(ctx, site, 'setup')
+            .catch((e) => console.log('[create] setup fail:', privacy.issueMessage(e && e.message)));
           return;
         }
         if (st.step === 'emailset') {

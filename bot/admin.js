@@ -868,6 +868,10 @@ function setupAdmin(bot) {
         );
         return;
       }
+      // Koi step match nahi hua (packphoto/broadcast_confirm jaisa):
+      // text khamoshi se mat khao — aage wale handler ko do, warna
+      // setup ka email jawab yahin gayab ho sakta hai (2026-12-18).
+      return next();
     } catch (e) {
       adminState.delete(ctx.from.id);
       await ctx.reply(`Admin error: ${(e && e.message) || e}`).catch(() => {});
