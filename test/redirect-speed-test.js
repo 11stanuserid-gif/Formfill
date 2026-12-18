@@ -11,6 +11,8 @@ const http = require('http');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ff-redir-speed-'));
 process.env.DATA_DIR = tmp;
+// Ye browser-raaste ka test hai; HTTP-first alag http-setup-test me hai.
+process.env.CREATE_HTTP_FIRST = '0';
 process.env.ADMIN_TELEGRAM_ID = '111';
 delete process.env.BOT_TOKEN;
 process.env.CREATE_GOTO_TIMEOUT_MS = '6000';

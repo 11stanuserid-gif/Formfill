@@ -11,6 +11,8 @@ const http = require('http');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ff-fp-'));
 process.env.DATA_DIR = tmp;
+// Ye browser-raaste ka test hai; HTTP-first alag http-setup-test me hai.
+process.env.CREATE_HTTP_FIRST = '0';
 process.env.ADMIN_TELEGRAM_ID = '111';
 delete process.env.BOT_TOKEN;
 process.env.CREATE_GOTO_TIMEOUT_MS = '8000';
@@ -125,12 +127,14 @@ async function main() {
   const docHeaders = seenHeaders[0] || {};
   const hLower = {};
   for (const [k, v] of Object.entries(docHeaders)) hLower[k.toLowerCase()] = v;
-  check('sec-ch-ua me HeadlessChrome nahi, Google Chrome hai',
-    /Google Chrome/.test(hLower['sec-ch-ua'] || '') && !/Headless/.test(hLower['sec-ch-ua'] || ''),
-    hLower['sec-ch-ua']);
+  // 2026-12-18: proxy ko halke headers hi jate hain (pure browser
+  // headers par 103 shell milta tha). HeadlessChrome kahin nahi.
+  check('proxy headers me HeadlessChrome kahin nahi',
+    !/Headless/.test(JSON.stringify(hLower)));
   check('UA me Headless nahi', !/Headless/.test(hLower['user-agent'] || ''), hLower['user-agent']);
-  check('accept-language en-IN gaya', /en-IN/.test(hLower['accept-language'] || ''));
-  check('sec-fetch headers gaye', Boolean(hLower['sec-fetch-dest'] && hLower['sec-fetch-mode']));
+  check('accept-language gaya', /en-(IN|US)/.test(hLower['accept-language'] || ''));
+  check('sec-fetch/accept-encoding proxy ko nahi gaye',
+    !hLower['sec-fetch-dest'] && !hLower['sec-fetch-mode'] && !hLower['accept-encoding']);
 
   // 2) Checking interstitial: ek link follow karke form
   const inter = await runSetup(`${base}/interstitial`);

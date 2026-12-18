@@ -50,6 +50,7 @@ async function startMockProxy(config, opts = {}) {
       payloads.push({ url: payload.url, country: payload.country, state: payload.state,
         rotate: payload.rotate, session: payload.session, timeout: payload.timeout,
         fallback_country: payload.fallback_country, fallback_after: payload.fallback_after,
+        headerNames: Object.keys(payload.headers || {}).map((k) => k.toLowerCase()),
         key: req.headers['x-api-key'] || '' });
       const sid = payload.session || '(no-session)';
       if (!sessionIdx.has(sid)) {

@@ -74,6 +74,47 @@ function parseMultipart(buf, contentType) {
 
 const STRIP_HEADERS = new Set(['host', 'content-length', 'connection', 'proxy-connection']);
 
+// 2026-12-18 naapa gaya farak (muse.ai, baari-baari probe):
+// seedhi proxy request {url, rotate} -> 200, 89KB, 64 script, 1.7-5.3s.
+// Bot ke pure browser headers ke saath wahi request -> status 103,
+// 5KB raw-HTTP shell, 0 script, 20-32s (3/3 baar). Ek-ek field
+// ablation: session/timeout/fallback/country/compress/method sab
+// theek, UA/accept akele theek — gadbad headers ke set se hai
+// (sec-fetch-*/accept-encoding identity sabse bade shak). Isliye
+// proxy ko halke headers bhejo: document par sirf UA/accept/bhasha/
+// cookie/referer, baaki request par bhi sec-fetch-*/accept-encoding
+// kabhi nahi (server apna default lagayega, jaise seedhi request me).
+const DOC_KEEP_HEADERS = new Set([
+  'user-agent', 'accept', 'accept-language', 'cookie', 'referer',
+  'referrer', 'content-type', 'authorization', 'origin',
+]);
+function sanitizeProxyHeaders(headers, rtype) {
+  const out = {};
+  for (const [k, v] of Object.entries(headers || {})) {
+    const lk = k.toLowerCase();
+    if (STRIP_HEADERS.has(lk)) continue;
+    if (lk.startsWith('sec-fetch-') || lk === 'accept-encoding' ||
+        lk === 'priority' || lk === 'upgrade-insecure-requests') continue;
+    if (rtype === 'document' && !DOC_KEEP_HEADERS.has(lk)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+// 103 Early Hints wala kachcha shell pehchano: status 1xx ya raw HTTP
+// 1xx, body me script nahi. Ye asal page nahi hai — fulfill karne par
+// browser khali shell dekhta hai (FORM-404 ki jad). Aisa jawab mile
+// to naya proxy lekar dobara mango, shell kabhi fulfill mat karo.
+function isEarlyHintsShell(outer) {
+  if (!outer || typeof outer.body !== 'string') return false;
+  const raw = parseRawHttpResponse(outer.encoding === 'base64' ? '' : outer.body);
+  const status = raw ? raw.status : Number(outer.status) || 0;
+  if (status < 100 || status >= 200) return false;
+  const body = raw ? raw.body : outer.body;
+  // 103 ke saath asal form aa jaye to wo shell nahi hai.
+  return !/<script[\s>]/i.test(body) && !/<(input|form|button)[\s>]/i.test(body);
+}
+
 function guessContentType(req, outer, bodyText) {
   const h = outer.headers || {};
   const ct = h['content-type'] || h['Content-Type'] || outer.content_type;
@@ -297,7 +338,8 @@ function createProxySession(profile, kind) {
     else inFlight--;
   };
   const stats = { req: 0, scriptOk: 0, scriptFail: 0, scriptTrunc: 0,
-    docBytes: 0, docScripts: 0, docIntegrity: 0, junk: 0, truncRetry: 0, types: {} };
+    docBytes: 0, docScripts: 0, docIntegrity: 0, junk: 0, truncRetry: 0,
+    outerFail: 0, docRetry: 0, shell103: 0, types: {} };
 
   async function handle(route, context) {
     const req = route.request();
@@ -311,29 +353,13 @@ function createProxySession(profile, kind) {
       return true;
     }
 
-    let headers = {};
-    for (const [k, v] of Object.entries(req.headers())) {
-      if (!STRIP_HEADERS.has(k.toLowerCase())) headers[k] = v;
-    }
+    let headers = { ...req.headers() };
     // Client hints profile se match karo: browser ka apna sec-ch-ua
     // "HeadlessChrome" bolta tha, sakht site wahi pakad kar 403 deti thi.
     headers = fingerprint.fixRequestHeaders(headers, profile, rtype);
-    // Playwright route headers me sec-fetch-* nahi aate; asli Chrome har
-    // request me bhejta hai, kami strict site ko bot signal lagti hai.
-    if (!headers['sec-fetch-dest']) {
-      headers['sec-fetch-dest'] = rtype === 'document' ? 'document'
-        : ['xhr', 'fetch'].includes(rtype) ? 'empty' : rtype;
-      headers['sec-fetch-mode'] = rtype === 'document' ? 'navigate'
-        : ['xhr', 'fetch'].includes(rtype) ? 'cors' : 'no-cors';
-      let sameSite = 'cross-site';
-      try {
-        const ref = headers.referer || headers.referrer;
-        if (!ref) sameSite = rtype === 'document' ? 'none' : 'same-origin';
-        else if (new URL(ref).origin === new URL(url).origin) sameSite = 'same-origin';
-      } catch (_) {}
-      headers['sec-fetch-site'] = sameSite;
-      if (rtype === 'document') headers['sec-fetch-user'] = '?1';
-    }
+    // Lekin proxy ko pure browser headers mat bhejo (upar naapa gaya
+    // 103-shell farak): halke headers hi bhejo, sec-fetch-* bilkul nahi.
+    headers = sanitizeProxyHeaders(headers, rtype);
     // Per-request timeout 30s pakka (Arbaz 2026-12-17): koi koshish
     // 50s atki na rahe. Server bhi timeout:30 par apna fallback
     // (US 2 attempt -> Telangana) isi hadd ke andar chalata hai.
@@ -362,13 +388,10 @@ function createProxySession(profile, kind) {
       payload.state = 'Telangana';
     }
     firstRequest = false;
-    // Compression MAT mango: gzip mangne par proxy base64 gzip bytes
-    // deta hai aur bot use kachcha fulfill kar deta tha — browser ko
-    // khali shell milta tha, script aati hi nahi thi (muse.ai
-    // FORM-404 ki jad, 2026-12-18 naapa: identity par 63 script +
-    // 1 input, gzip par 0 script). Identity par saaf text aata hai.
-    headers['accept-encoding'] = 'identity';
-    delete headers['Accept-Encoding'];
+    // accept-encoding bilkul mat bhejo (identity bhi nahi): seedhi
+    // safal request me ye header hota hi nahi, server apna default
+    // lagata hai aur saaf text deta hai. Compression bhi mat mango —
+    // gzip mangne par base64 gzip aata tha jo khali shell ban jata tha.
     payload.compress = false;
     const postBuf = req.postDataBuffer();
     if (postBuf && postBuf.length) {
@@ -388,7 +411,7 @@ function createProxySession(profile, kind) {
     const canCache = cacheableRequest(req, headers);
     let outer = canCache ? cacheGet(url) : null;
     if (!outer) {
-      const fetchOuter = async () => {
+      const fetchOnce = async () => {
         await acquire();
         try {
           const res = await fetch(`${cfg.base}/v1/proxy`, {
@@ -398,12 +421,39 @@ function createProxySession(profile, kind) {
             signal: AbortSignal.timeout(reqTimeoutMs + 5000),
           });
           const text = await res.text();
-          if (!res.ok) return null;
+          if (!res.ok) { stats.outerFail++; return null; }
           let o = null;
           try { o = JSON.parse(text); } catch (_) { o = null; }
           if (o && typeof o.body !== 'string') o = null;
+          if (!o) stats.outerFail++;
           return o;
-        } catch (_) { return null; } finally { release(); }
+        } catch (_) { stats.outerFail++; return null; } finally { release(); }
+      };
+      // Tunnel/line flap par ek hi request haar manna galat hai: seedhi
+      // request dobara karne par aksar 1-5s me khul jati hai (naapa
+      // gaya). Document GET 3 baar, script/xhr GET 2 baar — har retry
+      // rotate=true se nayi tez line. POST kabhi retry nahi (dohra
+      // submit ka khatra). 103 shell / kata jawab bhi retry ki wajah.
+      const fetchOuter = async () => {
+        const maxTry = req.method() !== 'GET' ? 1
+          : rtype === 'document' ? 3
+          : ['script', 'stylesheet', 'xhr', 'fetch'].includes(rtype) ? 2 : 1;
+        let o = null;
+        for (let t = 1; t <= maxTry; t++) {
+          if (t > 1) {
+            payload.rotate = true;
+            if (rtype === 'document') stats.docRetry++;
+          }
+          o = await fetchOnce();
+          if (o && isEarlyHintsShell(o)) { stats.shell103++; o = null; }
+          if (o && isTruncated(o, rtype)) {
+            stats.truncRetry++;
+            if (rtype === 'script') stats.scriptTrunc++;
+            o = null;
+          }
+          if (o) return o;
+        }
+        return null;
       };
       if (canCache && inflight.has(url)) {
         cacheStats.deduped++;
@@ -415,13 +465,6 @@ function createProxySession(profile, kind) {
         if (outer) cachePut(url, outer);
       } else {
         outer = await fetchOuter();
-      }
-      if (outer && isTruncated(outer, rtype)) {
-        stats.truncRetry++;
-        if (rtype === 'script') stats.scriptTrunc++;
-        const retry = await fetchOuter().catch(() => null);
-        if (retry && !isTruncated(retry, rtype)) outer = retry;
-        else if (['document', 'script'].includes(rtype)) outer = null;
       }
     }
 
@@ -549,7 +592,7 @@ async function fetchViaProxy(kind, url, { method = 'GET', headers = {}, body = n
   const cfg = proxyConfig(kind);
   if (!cfg.configured) return null;
   const payload = {
-    url, method, headers: { 'accept-encoding': 'identity', ...headers },
+    url, method, headers: sanitizeProxyHeaders(headers, 'document'),
     session: session || newSessionId(), timeout: timeoutSec, compress: false,
   };
   if (cfg.kind === 'us') {
@@ -557,6 +600,18 @@ async function fetchViaProxy(kind, url, { method = 'GET', headers = {}, body = n
     payload.fallback_country = 'in'; payload.fallback_after = 2;
   } else { payload.country = 'IN'; payload.state = 'Telangana'; }
   if (body != null) payload.body = body;
+  // GET par 3 koshish, har retry rotate se nayi line (tunnel flap par
+  // seedhi request dobara karne se aksar khul jati hai). POST ek hi baar.
+  const maxTry = method === 'GET' ? 3 : 1;
+  for (let t = 1; t <= maxTry; t++) {
+    if (t > 1) payload.rotate = true;
+    const out = await fetchViaProxyOnce(cfg, payload, timeoutSec).catch(() => null);
+    if (out) return out;
+  }
+  return null;
+}
+
+async function fetchViaProxyOnce(cfg, payload, timeoutSec) {
   try {
     const res = await fetch(`${cfg.base}/v1/proxy`, {
       method: 'POST',
@@ -565,10 +620,33 @@ async function fetchViaProxy(kind, url, { method = 'GET', headers = {}, body = n
       signal: AbortSignal.timeout((timeoutSec + 5) * 1000),
     });
     if (!res.ok) return null;
-    const o = await res.json().catch(() => null);
+    let o = await res.json().catch(() => null);
     if (!o || typeof o.body !== 'string') return null;
-    return { status: Number(o.status) || 200, body: o.body, headers: o.headers || {}, session: payload.session };
+    if (isEarlyHintsShell(o)) return null; // 103 shell, asal page nahi
+    // Browser raaste wali hi safai: base64/gzip body decode, kachcha
+    // HTTP jawab (redirect) alag karo, 1xx ko 200 samjho. Warna HTTP
+    // form-discovery ko khali/kata page milta hai.
+    if (o.encoding === 'base64') {
+      try {
+        const rawBuf = Buffer.from(o.body, 'base64');
+        let decoded = null;
+        if (rawBuf.length > 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b) {
+          decoded = zlib.gunzipSync(rawBuf);
+        } else if (/br/i.test(String((o.headers || {})['content-encoding'] || ''))) {
+          decoded = zlib.brotliDecompressSync(rawBuf);
+        }
+        o = { ...o, body: (decoded || rawBuf).toString('utf8'), encoding: 'text' };
+      } catch (_) { return null; }
+    }
+    const raw = parseRawHttpResponse(o.body);
+    if (raw) {
+      o = { ...o, status: raw.status, body: raw.body,
+        headers: { ...(o.headers || {}), ...raw.headers } };
+    }
+    let status = Number(o.status) || 200;
+    if (status >= 100 && status < 200) status = 200;
+    return { status, body: o.body, headers: o.headers || {}, session: payload.session };
   } catch (_) { return null; }
 }
 
-module.exports = { proxyConfig, createProxySession, fetchViaProxy, parseMultipart, parseSetCookie, parseRawHttpResponse, isJunkRequest, isTruncated, cacheStats };
+module.exports = { proxyConfig, createProxySession, fetchViaProxy, parseMultipart, parseSetCookie, parseRawHttpResponse, isJunkRequest, isTruncated, sanitizeProxyHeaders, isEarlyHintsShell, cacheStats };

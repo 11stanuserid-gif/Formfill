@@ -29,6 +29,7 @@ const privacy = require('./privacy');
 const { normalizeUrl } = require('./create-url');
 const createProxy = require('./create-proxy');
 const fingerprint = require('./fingerprint');
+const httpForm = require('./http-form');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -227,6 +228,7 @@ function logDiag(routeId, attempt, status, info, page, initialUrl) {
     `req=${ps.req || 0} scriptOk=${ps.scriptOk || 0} scriptFail=${ps.scriptFail || 0} ` +
     `scriptTrunc=${ps.scriptTrunc || 0} docBytes=${ps.docBytes || 0} docScripts=${ps.docScripts || 0} ` +
     `integrity=${ps.docIntegrity || 0} junk=${ps.junk || 0} ` +
+    `outerFail=${ps.outerFail || 0} docRetry=${ps.docRetry || 0} shell103=${ps.shell103 || 0} ` +
     `types=${Object.entries(ps.types || {}).map(([k, v]) => k + ':' + v).join(',') || '-'}`);
 }
 
@@ -1059,9 +1061,10 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
     if (field.kind === 'checkbox') {
       if (setup || manual) {
         const v = await askWrap(promptFor(field), field, {});
-        return { value: v, source: manual ? 'manual' : 'checkbox_yes' };
+        return manual ? { value: v, source: 'manual' }
+          : { value: v, source: 'checkbox_yes', fixedValue: field.value || 'on' };
       }
-      return { value: 'YES', source: 'checkbox_yes' };
+      return { value: 'YES', source: 'checkbox_yes', fixedValue: field.value || 'on' };
     }
 
     if (field.tag === 'select') {
@@ -1641,24 +1644,436 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
 }
 
 
+// ---- HTTP-first setup discovery (2026-12-18, speed target) ----
+// Browser ke bahut saare bade script jawab tunnel/public raaste par
+// kat sakte hain (muse.ai browser 0/10, document seedha 5.6-6.9s).
+// Isliye setup me pehle proxy se seedha HTML laakar form parse karo:
+// form mile to wahi step-by-step sawaal admin se poochho aur wahi
+// saved-flow structure banao jo browser setup banata hai, taaki replay
+// direct-submit se 5-7s ke andar ja sake. Form na mile (SPA) ya HTTP
+// submit saaf reject ho to browser wala purana rasta chalega. Browser
+// PAGE-408/FORM-404 de to ek baar HTTP phir try hoga (naya proxy).
+// Niyam wahi: proxy-only (direct kabhi nahi), har koshish naya proxy
+// session, US main -> Telangana backup, log me sirf ginti + issue
+// code (site naam/link/text/key kabhi nahi), flow encrypted save.
+const HTTP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const httpHeaders = (kind) => ({
+  'user-agent': HTTP_UA,
+  accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'accept-language': kind === 'us' ? 'en-US,en;q=0.9' : 'en-IN,en;q=0.9',
+});
+
+async function fetchPageViaProxy(kind, url, { session = null, cookies = '', timeoutSec = 30 } = {}) {
+  let current = url;
+  let sess = session;
+  let jar = cookies;
+  for (let hop = 0; hop <= 3; hop++) {
+    const res = await createProxy.fetchViaProxy(kind, current, {
+      session: sess, timeoutSec,
+      headers: { ...httpHeaders(kind), ...(jar ? { cookie: jar } : {}) },
+    });
+    if (!res) return null;
+    sess = res.session;
+    jar = httpForm.cookiesFromHeaders(res.headers, jar);
+    const location = res.headers && (res.headers.location || res.headers.Location);
+    if (res.status >= 300 && res.status < 400 && location && hop < 3) {
+      try { current = new URL(location, current).toString(); } catch (_) { break; }
+      continue;
+    }
+    return { ...res, url: current, cookies: jar };
+  }
+  return null;
+}
+
+// Sirf form-discovery: proxy se document, parse, ginti. Login/account
+// bilkul nahi — ye sirf page padhta hai.
+async function discoverHttpForm(rawUrl, { tryAllRoutes = false } = {}) {
+  const url = normalizeUrl(rawUrl);
+  const kinds = ['us', 'in'].filter((k) => createProxy.proxyConfig(k).configured);
+  const routesTried = [];
+  let last = null;
+  for (const kind of kinds) {
+    const label = kind === 'us' ? 'US proxy' : 'proxy';
+    if (!routesTried.includes(label)) routesTried.push(label);
+    const t0 = Date.now();
+    const res = await fetchPageViaProxy(kind, url, { timeoutSec: 30 });
+    const ms = Date.now() - t0;
+    if (!res) {
+      console.log(`[create] http discovery kind=${kind} fail ms=${ms}`);
+      last = { usable: false, kind, status: 0, ms, routesTried, attempts: routesTried.length };
+      continue;
+    }
+    const info = httpForm.parsePage(res.body, res.url);
+    const usable = res.status < 400 && httpForm.formUsableForHttp(info);
+    console.log(
+      `[create] http discovery kind=${kind} status=${res.status} ms=${ms} ` +
+      `forms=${info.diag.forms} inputs=${info.diag.inputs} fields=${info.fields.length} ` +
+      `buttons=${info.diag.buttonsRaw} links=${info.diag.links} usable=${usable ? 1 : 0}`);
+    last = {
+      usable, kind, route: kind === 'us' ? 'us-desktop' : 'proxy-desktop',
+      status: res.status, ms, info, form: info.form, url: res.url,
+      session: res.session, cookies: res.cookies, routesTried,
+      attempts: routesTried.length, diag: info.diag,
+    };
+    if (usable) return last;
+    // Saaf 200 SPA page (form/input hi nahi): dusra proxy bhi wahi
+    // dega, samay barbaad mat karo — browser raasta chalega. Block/
+    // checking ya form hote hue bhi na chale to Telangana backup try.
+    // Page saaf 200 aaya lekin HTTP-submit layak nahi (SPA): dusra
+    // proxy bhi wahi dega aur 5-57s khayega (muse.ai par naapa) —
+    // seedha browser raaste par jao. Block/checking ho tabhi backup.
+    const spaShell = res.status < 400 &&
+      !(info.challenge && (info.challenge.verifyHuman || info.challenge.blocked));
+    if (spaShell && !tryAllRoutes) break;
+  }
+  return last || { usable: false, status: 0, ms: 0, routesTried, attempts: 0 };
+}
+
+async function httpSetup(opts, discovery) {
+  const { ask, askButton } = opts;
+  const progress = async (t) => { try { await opts.progress(t); } catch (_) {} };
+  const identity = {
+    name: randomName(), dob: randomDob(), username: null, password: null,
+    email: null, emailFromApi: false,
+  };
+  identity.username = randomUsername(identity.name);
+  identity.password = randomPassword();
+  const account = { name: identity.name.full, username: null, email: null, password: null };
+  const steps = [];
+  const finish = (obj) => ({
+    ...obj, steps, account, route: discovery.route,
+    routesTried: [...discovery.routesTried], attempts: discovery.attempts,
+    sensitiveValues: [],
+  });
+  const setupAsk = async (prompt, field) => ask(
+    `🛠 Setup: ${prompt}\n(Agli baar se bot ye khud banayega — abhi value bhejo, ya "auto" likho to bot khud bana lega)`,
+    field, {});
+
+  // Ek field ki value + source — browser setup ke wahi sawaal/niyam.
+  async function resolveHttpValue(field, info) {
+    if (isHumanCheckbox(field)) return { value: field.value || 'on', source: 'verify_tick' };
+    if (field.kind === 'challenge_math') {
+      const solved = solveMath(field.label) || solveMath(info.bodyText);
+      if (solved !== null) return { value: solved, source: 'math_auto' };
+      const v = await ask(promptFor(field), field, {});
+      return { value: v, source: 'ask_user' };
+    }
+    if (['name', 'name_first', 'name_last'].includes(field.kind)) {
+      const autoVal = field.kind === 'name_first' ? identity.name.first
+        : field.kind === 'name_last' ? identity.name.last : identity.name.full;
+      const v = await setupAsk(promptFor(field), field);
+      if (v === null || v === undefined || v === '') return { value: v, source: 'auto_name' };
+      return { value: /^auto$/i.test(String(v).trim()) ? autoVal : v, source: 'auto_name' };
+    }
+    if (['dob', 'dob_day', 'dob_month', 'dob_year'].includes(field.kind)) {
+      const d = identity.dob;
+      const autoVal = field.kind === 'dob_day' ? String(d.day)
+        : field.kind === 'dob_month' ? String(d.month)
+        : field.kind === 'dob_year' ? String(d.year)
+        : formatDobForField(d, field);
+      const v = await setupAsk(promptFor(field), field);
+      if (v === null || v === undefined || v === '') return { value: v, source: 'auto_dob' };
+      return { value: /^auto$/i.test(String(v).trim()) ? autoVal : v, source: 'auto_dob' };
+    }
+    if (field.kind === 'username') {
+      const v = await setupAsk(promptFor(field), field);
+      if (v === null || v === undefined || v === '') return { value: v, source: 'auto_username' };
+      const val = /^auto$/i.test(String(v).trim()) ? identity.username : String(v).trim();
+      account.username = val;
+      return { value: val, source: 'auto_username' };
+    }
+    if (field.kind === 'password') {
+      const v = await setupAsk('🔑 Password bhejo:', field);
+      if (v === null || v === undefined || v === '') return { value: v, source: 'auto_password' };
+      const val = /^auto$/i.test(String(v).trim()) ? identity.password : String(v);
+      account.password = val;
+      return { value: val, source: 'auto_password' };
+    }
+    if (field.kind === 'email') {
+      if (identity.email) { account.email = identity.email; return { value: identity.email, source: 'auto_email' }; }
+      if (emailApi.configured()) {
+        await progress('📧 Email API se email le raha hoon...');
+        const r = await emailApi.getNewEmail().catch(() => null);
+        if (r && r.ok) {
+          identity.email = r.email; identity.emailFromApi = true; account.email = r.email;
+          await progress(`📧 Email mil gaya: ${privacy.maskEmail(r.email)}`);
+          return { value: r.email, source: 'auto_email' };
+        }
+        await progress('⚠️ Email API se email nahi mila — haath se mang raha hoon. (code: EMAIL-503)');
+      }
+      const v = await ask(
+        '🛠 Setup: 📧 Email bhejo (agli baar bot Email API se khud lega — admin panel me Email API base URL + key dalna):',
+        field, {});
+      if (v) { identity.email = String(v).trim(); account.email = identity.email; }
+      return { value: v, source: 'auto_email' };
+    }
+    if (field.kind === 'otp') {
+      if (info.demoOtp) {
+        await progress('🔐 Demo OTP page par dikh raha hai, wahi bhar raha hoon...');
+        return { value: info.demoOtp, source: 'demo_otp' };
+      }
+      if (identity.email && identity.emailFromApi && emailApi.configured()) {
+        await progress('📧 Email par aaya code padh raha hoon...');
+        const code = await emailApi.waitForCode(identity.email, { progress }).catch(() => null);
+        if (code) return { value: code, source: 'email_code' };
+        await progress('⚠️ Email par code nahi aaya — haath se mang raha hoon.');
+      }
+      const v = await ask(promptFor(field), field, {});
+      return { value: v, source: 'email_code' };
+    }
+    if (field.kind === 'checkbox') {
+      const onValue = field.value || 'on';
+      if (field.checked) return { value: onValue, source: 'checkbox_yes', fixedValue: onValue };
+      const v = await ask(promptFor(field), field, {});
+      if (v === null || v === undefined || v === '') return { value: v, source: 'checkbox_yes' };
+      const yes = /^(yes|y|haan|ok|1)$/i.test(String(v).trim());
+      return { value: yes ? onValue : undefined, source: 'checkbox_yes', fixedValue: onValue };
+    }
+    if (field.tag === 'select') {
+      const v = await ask(`🛠 Setup: ${promptFor(field)}`, field, {});
+      if (v === null || v === undefined || v === '') return { value: v, source: 'fixed' };
+      const opts2 = field.options || [];
+      const n = parseInt(v, 10);
+      const chosen = (!isNaN(n) && opts2[n - 1]) ? opts2[n - 1].value
+        : (opts2.find((o) => o.value === String(v) || o.text.toLowerCase() === String(v).toLowerCase()) || {}).value || v;
+      return { value: chosen, source: 'fixed', fixedValue: chosen };
+    }
+    if (field.kind === 'mobile' || field.kind === 'file') {
+      const v = await ask(`🛠 Setup: ${promptFor(field)}`, field, {});
+      return { value: v, source: 'ask_user' };
+    }
+    const v = await ask(`🛠 Setup: ${promptFor(field)}`, field, {});
+    return { value: v, source: 'fixed', fixedValue: v };
+  }
+
+  let info = discovery.info;
+  let form = discovery.form;
+  let pageUrl = discovery.url;
+  let session = discovery.session;
+  let cookies = discovery.cookies || '';
+  const kind = discovery.kind;
+  let rechecks = 0;
+
+  for (let step = 1; step <= 6; step++) {
+    if (opts.shouldStop && opts.shouldStop()) {
+      return finish({ ok: false, httpFinal: true, summary: privacy.issueMessage('run rok diya gaya') });
+    }
+    const cap = form.captcha || info.captcha;
+    // Captcha token background me Arkose API se (sawaal poochhte-poochhte
+    // ready) — bot khud checkbox kabhi nahi dabata.
+    let captchaPromise = null;
+    if (cap && cap.sitekey && !/test|local|demo/i.test(cap.sitekey)) {
+      await progress('🧩 Captcha background me Arkose API se solve kar raha hoon...');
+      captchaPromise = solveCaptcha(cap.kind, cap.sitekey, cap.solveUrl || pageUrl)
+        .catch(() => null);
+    }
+    // Radio group ek sawaal me: ek hi naam wale radio ek field banein.
+    const rawFields = form.fields.map((f) => ({ ...f, kind: classifyField(f) }));
+    const fields = [];
+    const radioSeen = new Set();
+    for (const f of rawFields) {
+      if (f.type === 'radio') {
+        if (radioSeen.has(f.name)) continue;
+        radioSeen.add(f.name);
+        const group = rawFields.filter((x) => x.type === 'radio' && x.name === f.name);
+        fields.push({
+          ...f, kind: 'checkbox',
+          label: f.label || f.name,
+          options: group.map((g) => ({ value: g.value || 'on', text: g.label || g.value || 'on' })),
+          radio: true,
+        });
+      } else fields.push(f);
+    }
+    console.log(`[create] http setup step ${step}: fields=[${fields.map((f) => f.kind).join(',')}] captcha=${(cap && cap.kind) || 'none'}`);
+    const record = {
+      fields: [], button: null, captcha: cap ? cap.kind : null, grid: false,
+      directForm: {
+        action: form.action, method: form.method, enctype: form.enctype,
+        hidden: form.hidden.map((h) => h.name),
+        http: true,
+        needsFreshPage: Boolean(form.hidden.length ||
+          Object.keys(form.defaults || {}).length || cookies),
+      },
+      ...(cap && cap.sitekey ? { captchaKind: cap.kind, captchaSitekey: cap.sitekey } : {}),
+    };
+    const values = { ...(form.defaults || {}) };
+    for (const h of form.hidden) values[h.name] = h.value;
+    for (const field of fields) {
+      let resolved;
+      if (field.radio) {
+        const prompt = `🛠 Setup: 📋 ${field.label || field.name} choose karo, number bhejo:\n` +
+          field.options.map((o, i) => `${i + 1}. ${o.text}`).join('\n');
+        const v = await ask(prompt, field, {});
+        if (v === null || v === undefined || v === '') {
+          return finish({ ok: false, httpFinal: true, summary: privacy.issueMessage('cancel ho gaya') });
+        }
+        const n = parseInt(v, 10);
+        const chosen = (!isNaN(n) && field.options[n - 1]) ? field.options[n - 1].value : v;
+        resolved = { value: chosen, source: 'fixed', fixedValue: chosen };
+      } else {
+        resolved = await resolveHttpValue(field, info);
+      }
+      if (resolved.value === null || resolved.value === '') {
+        return finish({ ok: false, httpFinal: true, summary: privacy.issueMessage('cancel ho gaya') });
+      }
+      record.fields.push({
+        kind: field.kind, name: field.name || '', label: field.label || '',
+        source: resolved.source,
+        ...(resolved.fixedValue !== undefined ? { fixedValue: resolved.fixedValue } : {}),
+      });
+      if (resolved.value !== undefined) values[field.name] = resolved.value;
+    }
+    // Button admin chunta hai — wahi sawaal jo browser setup poochhta hai.
+    const buttons = form.buttons.length ? form.buttons
+      : [{ idx: 0, text: 'Submit', type: 'submit', name: '', value: '' }];
+    let btn = null;
+    if (askButton) {
+      btn = await askButton(buttons, info, { recheck: step === 1 });
+      if (!btn) return finish({ ok: false, httpFinal: true, summary: privacy.issueMessage('cancel ho gaya') });
+      if (btn.recheck) {
+        if (step === 1 && rechecks < 2) {
+          rechecks++;
+          await progress('🔄 Page phir se check kar raha hoon...');
+          const fresh = await discoverHttpForm(opts.site.url);
+          if (fresh.usable) {
+            discovery = fresh; info = fresh.info; form = fresh.form;
+            pageUrl = fresh.url; session = fresh.session; cookies = fresh.cookies || '';
+            steps.length = 0;
+            step = 0;
+            continue;
+          }
+        }
+        return finish({ ok: false, httpClearFail: true, summary: privacy.issueMessage('form nahi mila (empty-fields)') });
+      }
+    } else {
+      btn = pickButton(buttons) || buttons[0];
+    }
+    record.button = btn.text;
+    if (btn.name) {
+      values[btn.name] = btn.value || '';
+      record.directForm.buttonName = btn.name;
+      record.directForm.buttonValue = btn.value || '';
+    }
+    if (captchaPromise) {
+      const token = await captchaPromise;
+      if (!token) {
+        return finish({ ok: false, httpFinal: true, summary: privacy.issueMessage('captcha solve nahi hua') });
+      }
+      values[httpForm.CAPTCHA_TOKEN_FIELDS[cap.kind] || 'g-recaptcha-response'] = token;
+      await progress('✅ Captcha Arkose API se solve ho gaya.');
+    }
+    // Admin ke jawab me samay laga ho to hidden/CSRF purana ho sakta
+    // hai — submit se pehle wahi session se page taaza karo.
+    if (step === 1 && record.directForm.needsFreshPage) {
+      const fresh = await fetchPageViaProxy(kind, pageUrl, { session, cookies, timeoutSec: 30 });
+      if (fresh && fresh.status < 400) {
+        const freshInfo = httpForm.parsePage(fresh.body, fresh.url);
+        const match = freshInfo.forms.find((f) =>
+          f.action === form.action ||
+          f.fields.some((x) => fields.some((y) => y.name === x.name)));
+        if (match) {
+          for (const [k, v] of Object.entries(match.defaults || {})) {
+            if (!(k in values) || values[k] === (form.defaults || {})[k]) values[k] = v;
+          }
+          for (const h of match.hidden) values[h.name] = h.value;
+          record.directForm.hidden = match.hidden.map((h) => h.name);
+          record.directForm.action = match.action;
+          form = { ...form, action: match.action, method: match.method, enctype: match.enctype };
+        }
+        session = fresh.session; cookies = fresh.cookies;
+      }
+    }
+    await progress('▶️ Form seedha submit kar raha hoon...');
+    const submitT0 = Date.now();
+    let res;
+    if (form.method === 'get') {
+      const u = new URL(form.action);
+      for (const [k, v] of Object.entries(values)) {
+        if (v !== undefined) u.searchParams.set(k, String(v));
+      }
+      res = await createProxy.fetchViaProxy(kind, u.toString(), {
+        session, timeoutSec: 30,
+        headers: { ...httpHeaders(kind), referer: pageUrl, ...(cookies ? { cookie: cookies } : {}) },
+      });
+    } else {
+      const encoded = httpForm.encodeBody(values, form.enctype);
+      res = await createProxy.fetchViaProxy(kind, form.action, {
+        method: 'POST', session, timeoutSec: 30,
+        headers: {
+          ...httpHeaders(kind), referer: pageUrl,
+          'content-type': encoded.contentType,
+          ...(cookies ? { cookie: cookies } : {}),
+        },
+        body: encoded.body,
+      });
+    }
+    const submitMs = Date.now() - submitT0;
+    if (!res) {
+      console.log(`[create] http setup submit fail ms=${submitMs}`);
+      return finish({ ok: false, httpAmbiguous: true, summary: privacy.issueMessage('page load timeout') });
+    }
+    session = res.session;
+    cookies = httpForm.cookiesFromHeaders(res.headers, cookies);
+    const location = res.headers && (res.headers.location || res.headers.Location);
+    const verdict = httpForm.classifyResponse({
+      status: res.status, body: res.body, location, pageUrl: form.action,
+    });
+    console.log(`[create] http setup submit status=${res.status} ms=${submitMs} verdict=${verdict}`);
+    steps.push(record);
+    if (verdict === 'success') {
+      return finish({ ok: true, summary: '✅ Account ban gaya!' });
+    }
+    if (verdict === 'next') {
+      const nextInfo = httpForm.parsePage(res.body, form.action);
+      const nextForm = nextInfo.form;
+      const sameFields = nextForm &&
+        nextForm.fields.map((f) => f.name).sort().join('|') ===
+        form.fields.map((f) => f.name).sort().join('|');
+      if (nextForm && httpForm.formUsableForHttp(nextInfo) && !sameFields) {
+        info = nextInfo; form = nextForm; pageUrl = form.action;
+        continue;
+      }
+      return finish({ ok: false, httpClearFail: true, summary: privacy.issueMessage('site ne details accept nahi ki') });
+    }
+    if (verdict === 'error') {
+      const plain = httpForm.stripTags(res.body).slice(0, 800);
+      const blocked = res.status === 403 || res.status === 429;
+      return finish({
+        ok: false, httpClearFail: true,
+        summary: privacy.issueMessage(blocked ? `status ${res.status}` : plain, 'FORM-422'),
+      });
+    }
+    // Ambiguous: account bana ya nahi, pakka nahi — browser se dobara
+    // bana kar dohra account mat banao, admin ko saaf code do.
+    return finish({
+      ok: false, httpAmbiguous: true,
+      summary: privacy.issueMessage('site ne details accept nahi ki'),
+    });
+  }
+  return finish({ ok: false, httpFinal: true, summary: privacy.issueMessage('bahut steps ho gaye', 'PAGE-404') });
+}
+
 // Direct form submit fast path (speed target): setup me form ka
-// action/method record hua ho, ek hi step ho, captcha/OTP/grid/file na
-// ho to browser khole bina proxy se seedha submit. Fail ho to browser
-// wala purana rasta chalega. 5-7s sirf yahi mumkin hai jab proxy line
-// fast ho aur captcha/OTP na ho.
+// action/method record hua ho, ek hi step ho, OTP/grid/file na ho to
+// browser khole bina proxy se seedha submit. Captcha ho to token
+// Arkose API se parallel aata hai. Hidden/CSRF ho to pehle page
+// taaza, na ho to seedha submit (ek hi proxy request — 5-7s yahi
+// mumkin hai). Fail ho to browser wala purana rasta chalega.
 async function tryDirectReplay(opts) {
   const flow = opts.site && opts.site.flow;
   if (!flow || !Array.isArray(flow.steps) || flow.steps.length !== 1) return null;
   const step = flow.steps[0];
   const df = step.directForm;
-  if (!df || !df.action || step.captcha || step.grid) return null;
+  if (!df || !df.action || step.grid) return null;
+  if (step.captcha && !step.captchaSitekey) return null;
   const fields = step.fields || [];
   if (!fields.length || fields.some((f) => !f.name ||
-      ['otp', 'file', 'grid', 'challenge_math', 'checkbox'].includes(f.kind) ||
-      (f.source && !/^auto_|^fixed/.test(f.source) && f.fixedValue === undefined))) return null;
+      ['otp', 'file', 'grid', 'challenge_math'].includes(f.kind) ||
+      (f.source && !/^auto_|^fixed|checkbox_yes|verify_tick/.test(f.source) && f.fixedValue === undefined))) return null;
   const name = randomName(); const dob = randomDob();
   const identity = { name, dob, username: randomUsername(name), password: randomPassword(), email: null };
   const values = {};
+  let needsEmail = false;
   for (const f of fields) {
     if (f.fixedValue !== undefined) { values[f.name] = f.fixedValue; continue; }
     if (f.kind === 'name') values[f.name] = name.full;
@@ -1670,41 +2085,114 @@ async function tryDirectReplay(opts) {
     else if (f.kind === 'dob_day') values[f.name] = String(dob.day);
     else if (f.kind === 'dob_month') values[f.name] = String(dob.month);
     else if (f.kind === 'dob_year') values[f.name] = String(dob.year);
-    else if (f.kind === 'email') {
-      if (!emailApi.configured()) return null;
-      const r = await emailApi.getNewEmail().catch(() => null);
-      if (!r || !r.ok) return null;
-      identity.email = r.email; values[f.name] = r.email;
-    } else return null;
+    else if (f.kind === 'checkbox') values[f.name] = 'on';
+    else if (f.kind === 'email') needsEmail = true;
+    else return null;
   }
-  const kind = createProxy.proxyConfig('us').configured ? 'us' : 'in';
-  const t0 = Date.now();
-  // Fresh hidden/CSRF ke liye pehle page, phir wahi session se submit.
-  const pageRes = await createProxy.fetchViaProxy(kind, opts.site.url, { timeoutSec: 10 });
-  if (!pageRes) return null;
-  const hidden = {};
-  for (const m of pageRes.body.matchAll(/<input[^>]*type=["']hidden["'][^>]*>/gi)) {
-    const nm = /name=["']([^"']+)["']/i.exec(m[0]);
-    const vl = /value=["']([^"']*)["']/i.exec(m[0]);
-    if (nm) hidden[nm[1]] = vl ? vl[1] : '';
+  if (needsEmail && !emailApi.configured()) return null;
+  const emailPromise = needsEmail
+    ? emailApi.getNewEmail().catch(() => null) : Promise.resolve(null);
+  const kinds = ['us', 'in'].filter((k) => createProxy.proxyConfig(k).configured);
+  const needsFreshPage = Boolean(df.needsFreshPage ||
+    (Array.isArray(df.hidden) && df.hidden.length));
+  const totalT0 = Date.now();
+  for (const kind of kinds) {
+    // Page taaza + captcha token + email — teeno parallel.
+    const pageT0 = Date.now();
+    const pagePromise = needsFreshPage
+      ? fetchPageViaProxy(kind, opts.site.url, { timeoutSec: 15 })
+      : Promise.resolve(null);
+    const captchaPromise = step.captchaSitekey
+      ? solveCaptcha(step.captchaKind || 'recaptcha', step.captchaSitekey, opts.site.url)
+        .catch(() => null)
+      : Promise.resolve(null);
+    const [pageRes, token, emailRes] = await Promise.all([pagePromise, captchaPromise, emailPromise]);
+    const pageMs = needsFreshPage ? Date.now() - pageT0 : 0;
+    if (needsEmail) {
+      if (!emailRes || !emailRes.ok) return null;
+      identity.email = emailRes.email;
+      for (const f of fields) if (f.kind === 'email' && f.fixedValue === undefined) values[f.name] = identity.email;
+    }
+    if (step.captchaSitekey && !token) return null;
+    const submitValues = { ...values };
+    let session = null;
+    let cookies = '';
+    let action = df.action;
+    let method = df.method || 'post';
+    let enctype = df.enctype;
+    if (needsFreshPage) {
+      if (!pageRes || pageRes.status >= 400) continue; // agla proxy, naya IP
+      session = pageRes.session; cookies = pageRes.cookies || '';
+      const info = httpForm.parsePage(pageRes.body, pageRes.url);
+      const match = info.forms.find((f) => f.action === df.action) ||
+        info.forms.find((f) => f.fields.some((x) => fields.some((y) => y.name === x.name))) ||
+        info.form;
+      if (match) {
+        action = match.action; method = match.method; enctype = match.enctype;
+        for (const [k, v] of Object.entries(match.defaults || {})) {
+          if (!(k in submitValues)) submitValues[k] = v;
+        }
+        for (const h of match.hidden) submitValues[h.name] = h.value;
+        const btn = match.buttons.find((b) => step.button &&
+          b.text.trim().toLowerCase() === String(step.button).trim().toLowerCase());
+        if (btn && btn.name) submitValues[btn.name] = btn.value || '';
+      } else if (Array.isArray(df.hidden) && df.hidden.length) {
+        continue; // CSRF wala form hi nahi mila — agla proxy/browser
+      }
+    }
+    if (df.buttonName && !(df.buttonName in submitValues)) {
+      submitValues[df.buttonName] = df.buttonValue || '';
+    }
+    if (token) {
+      submitValues[httpForm.CAPTCHA_TOKEN_FIELDS[step.captchaKind || 'recaptcha']] = token;
+    }
+    const submitT0 = Date.now();
+    let res;
+    if (method === 'get') {
+      const u = new URL(action, opts.site.url);
+      for (const [k, v] of Object.entries(submitValues)) u.searchParams.set(k, String(v));
+      res = await createProxy.fetchViaProxy(kind, u.toString(), {
+        session, timeoutSec: 15,
+        headers: { ...httpHeaders(kind), referer: opts.site.url, ...(cookies ? { cookie: cookies } : {}) },
+      });
+    } else {
+      const encoded = httpForm.encodeBody(submitValues, enctype);
+      res = await createProxy.fetchViaProxy(kind, new URL(action, opts.site.url).toString(), {
+        method: 'POST', session, timeoutSec: 15,
+        headers: {
+          ...httpHeaders(kind), referer: opts.site.url,
+          'content-type': encoded.contentType,
+          ...(cookies ? { cookie: cookies } : {}),
+        },
+        body: encoded.body,
+      });
+    }
+    const submitMs = Date.now() - submitT0;
+    if (!res) {
+      console.log(`[create] direct submit fail kind=${kind} page=${pageMs}ms submit=${submitMs}ms`);
+      return null; // jawab kho gaya — dohra account ka khatra, browser sambhalega
+    }
+    const location = res.headers && (res.headers.location || res.headers.Location);
+    const verdict = httpForm.classifyResponse({
+      status: res.status, body: res.body, location, pageUrl: action,
+    });
+    console.log(
+      `[create] direct submit kind=${kind} page=${pageMs}ms submit=${submitMs}ms ` +
+      `total=${Date.now() - totalT0}ms status=${res.status} verdict=${verdict}`);
+    if (verdict === 'success') {
+      return {
+        ok: true, steps: flow.steps, direct: true, ms: Date.now() - totalT0,
+        timing: { page: pageMs, form: submitMs, total: Date.now() - totalT0 },
+        route: kind === 'us' ? 'us-desktop' : 'proxy-desktop',
+        account: { name: name.full, username: identity.username, email: identity.email, password: identity.password },
+        summary: '✅ Account ban gaya!',
+      };
+    }
+    // Block wala jawab saaf reject hai — Telangana backup se naya IP try.
+    if ((res.status === 403 || res.status === 429) && kind !== kinds[kinds.length - 1]) continue;
+    return null;
   }
-  const body = new URLSearchParams({ ...hidden, ...values }).toString();
-  const action = new URL(df.action, opts.site.url).toString();
-  const res = (df.method || 'post') === 'get'
-    ? await createProxy.fetchViaProxy(kind, action + (action.includes('?') ? '&' : '?') + body,
-        { session: pageRes.session, timeoutSec: 10 })
-    : await createProxy.fetchViaProxy(kind, action, {
-        method: 'POST', session: pageRes.session, timeoutSec: 10,
-        headers: { 'content-type': 'application/x-www-form-urlencoded', referer: opts.site.url },
-        body });
-  if (!res) return null;
-  const okText = /account created|successfully|thank you|congratulations|welcome/i.test(res.body);
-  const errText = /already|invalid|error|required|captcha|otp|verify/i.test(res.body.slice(0, 4000));
-  console.log(`[create] direct submit ${Date.now() - t0}ms status=${res.status} ok=${okText && !errText}`);
-  if (!okText || errText) return null;
-  return { ok: true, steps: flow.steps, direct: true, ms: Date.now() - t0,
-    account: { name: name.full, username: identity.username, email: identity.email, password: identity.password },
-    summary: '✅ Account ban gaya!' };
+  return null;
 }
 
 /**
@@ -1721,6 +2209,40 @@ async function runCreate(opts) {
     const direct = await tryDirectReplay(opts).catch(() => null);
     if (direct) return direct;
   }
+  if (opts.mode === 'setup' && process.env.CREATE_HTTP_FIRST !== '0') {
+    let httpSetupTried = false;
+    try {
+      await opts.progress('🛠 Setup: page seedha proxy se check kar raha hoon (browser se tez)...');
+    } catch (_) {}
+    const discovery = await discoverHttpForm(opts.site.url).catch(() => null);
+    if (discovery && discovery.usable) {
+      httpSetupTried = true;
+      const httpResult = await httpSetup(opts, discovery).catch((e) => ({
+        ok: false, httpClearFail: true, steps: [], account: {},
+        summary: privacy.issueMessage(e && e.message, 'GEN-500'),
+      }));
+      if (httpResult.ok || httpResult.httpFinal || httpResult.httpAmbiguous) return httpResult;
+      try {
+        await opts.progress('🌐 Seedha form submit nahi hua — ab browser wale raaste se setup try kar raha hoon...');
+      } catch (_) {}
+    }
+    const browserResult = await runAttempt(opts);
+    if (browserResult.ok || httpSetupTried) return browserResult;
+    // Browser PAGE-408/FORM-404 par atka: HTTP ek baar phir, saare
+    // proxy raaste (US -> Telangana), har koshish naya session.
+    if (/code: (PAGE-408|FORM-404|PAGE-204)/.test(String(browserResult.summary || ''))) {
+      const retry = await discoverHttpForm(opts.site.url, { tryAllRoutes: true }).catch(() => null);
+      if (retry && retry.usable) {
+        try {
+          await opts.progress('⚡ Browser atka, lekin seedha form mil gaya — wahi se setup pura kar raha hoon...');
+        } catch (_) {}
+        const httpResult = await httpSetup(opts, retry).catch(() => null);
+        if (httpResult && httpResult.ok) return httpResult;
+        if (httpResult && (httpResult.httpFinal || httpResult.httpAmbiguous)) return httpResult;
+      }
+    }
+    return browserResult;
+  }
   const first = await runAttempt(opts);
   if (first.ok || !first.retryable || opts.mode === 'setup' || opts.mode === 'manual') return first;
   // Replay me transport fail (kuch manga hi nahi) to ek baar fresh
@@ -1731,4 +2253,4 @@ async function runCreate(opts) {
   return { ...second, retried: true };
 }
 
-module.exports = { runCreate };
+module.exports = { runCreate, discoverHttpForm };

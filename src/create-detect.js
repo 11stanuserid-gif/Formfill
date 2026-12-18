@@ -75,6 +75,7 @@ function inspectFrameInPage({ fieldBase, btnBase }) {
             : capWidget.classList.contains('h-captcha') ? 'hcaptcha' : 'turnstile')
           : null,
         checked: type === 'checkbox' || type === 'radio' ? !!el.checked : undefined,
+        value: type === 'checkbox' || type === 'radio' ? (el.value || 'on') : undefined,
         name: el.getAttribute('name') || '',
         id: el.id || '',
         placeholder: el.getAttribute('placeholder') || '',

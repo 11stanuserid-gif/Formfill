@@ -137,6 +137,17 @@ Form Fill **ON**, Auto Create **OFF**.
   admin se mangta hai (naam/DOB/username/password par `auto` bhejo to bot
   khud banayega), aur kaunsa button dabana hai admin chunta hai. Setup
   pura hote hi poora flow site ke naam se save ho jata hai.
+- **⚡ HTTP-first setup** — setup me bot pehle proxy se seedha page ka
+  HTML laakar form padhta hai (browser ke bade script jawab tunnel par
+  kat sakte hain). Form mil jaye to wahi sawaal poochh kar seedha submit
+  karke setup pura karta hai; form na mile (SPA/JS site) ya submit saaf
+  reject ho to browser wala purana rasta chalega. Dono raaste proxy-only
+  hain (direct kabhi nahi), har koshish naya proxy, US main aur
+  Telangana backup. Ek-step form par replay bhi seedha submit hota hai
+  (hidden/CSRF ho to pehle page taaza, na ho to ek hi request), isliye
+  halki site + tez proxy line par account 5–7 second me ban sakta hai;
+  OTP/multi-step/SPA site par browser raasta lagega, wahan zyada samay
+  lagega.
 - **Uske baad replay** — user 🆕 Auto Create Account dabata hai, bot wahi
   flow bina poochhe dohrata hai: naam/DOB/username/password khud banata
   hai. Sirf jo har baar naya chahiye (mobile, file, image-grid challenge)
