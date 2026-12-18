@@ -696,7 +696,21 @@ async function fillField(page, field, value) {
     const m = String(value).match(/(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/);
     await el.fill(m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : value);
   } else {
-    await el.fill(String(value)).catch(async () => { await el.click(); await el.pressSequentially(String(value)); });
+    // Timeout pakka: fill/click atke to chup hang nahi (2026-12-18
+    // email ke baad koi response nahi laga). JS se value set aakhri raasta.
+    await el.fill(String(value), { timeout: 8000 }).catch(async () => {
+      await el.click({ timeout: 5000 }).catch(() => {});
+      await el.pressSequentially(String(value), { timeout: 8000 }).catch(async () => {
+        await el.evaluate((e, v) => {
+          e.focus();
+          const setter = Object.getOwnPropertyDescriptor(
+            Object.getPrototypeOf(e), 'value')?.set;
+          if (setter) setter.call(e, v); else e.value = v;
+          e.dispatchEvent(new Event('input', { bubbles: true }));
+          e.dispatchEvent(new Event('change', { bubbles: true }));
+        }, String(value)).catch(() => {});
+      });
+    });
   }
 }
 

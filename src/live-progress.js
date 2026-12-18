@@ -33,7 +33,7 @@ function makeLiveProgress(ctx, keyboard) {
     const line = `[${secs}s] ${t}`;
     if (lines[lines.length - 1] === line) return Promise.resolve();
     lines.push(line);
-    chain = chain.then(async () => {
+    const step = async () => {
       const body = render();
       try {
         if (!msgId) {
@@ -48,7 +48,12 @@ function makeLiveProgress(ctx, keyboard) {
           msgId = m.message_id;
         } catch (_) {}
       }
-    });
+    };
+    // Edit/reply atke to chain hamesha ke liye na ruke — 10s cap,
+    // agla kadam phir bhi dikhega (chup hang nahi).
+    chain = chain.then(() => Promise.race([
+      step(), new Promise((r) => setTimeout(r, 10000)),
+    ])).catch(() => {});
     return chain;
   };
 }

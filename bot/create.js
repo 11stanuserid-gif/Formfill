@@ -134,7 +134,13 @@ function setupCreate(bot, deps) {
           await ctx.reply(prompt);
         });
       } else {
-        await ctx.reply(prompt);
+        await ctx.reply(prompt).catch(async () => {
+          await new Promise((r) => setTimeout(r, 2000));
+          await ctx.reply(prompt).catch(() => {
+            const w = waiters.get(ctx.from.id);
+            if (w) { clearTimeout(w.timer); waiters.delete(ctx.from.id); w.resolve(null); }
+          });
+        });
       }
       return answer;
     };
@@ -1472,7 +1478,7 @@ function setupCreate(bot, deps) {
   bot.on('text', async (ctx, next) => {
     const text = (ctx.message.text || '').trim();
     // Admin panel input (site naam/link, email API value)
-    if (isAdmin(ctx) && adminInput.has(ctx.from.id) && !text.startsWith('/')) {
+    if (isAdmin(ctx) && adminInput.has(ctx.from.id) && !waiters.has(ctx.from.id) && !text.startsWith('/')) {
       const st = adminInput.get(ctx.from.id);
       // Passphrase aur site naam/link wale message chat me plain na
       // rahen — padhte hi hata do.
@@ -1685,6 +1691,12 @@ function setupCreate(bot, deps) {
       clearTimeout(w.timer);
       // Details wala message chat me plain na rahe — padhte hi hata do.
       if (w.deleteAnswer) await ctx.deleteMessage().catch(() => {});
+      // Turant jawab (2026-12-18: email bheja, koi response nahi aaya
+      // laga bot mar gaya). Value kabhi nahi, sirf prakar.
+      const kindLabel = { email: '📧 Email', email_or_mobile: '📧 Email/number',
+        mobile: '📱 Number', otp: '🔐 OTP', password: '🔑 Password',
+        username: '👤 Username', name: '✍️ Naam' }[w.kind] || '✅ Jawab';
+      await ctx.reply(`${kindLabel} mil gaya — agla kadam kar raha hoon, live message dekho...`).catch(() => {});
       w.resolve(text);
       return;
     }
