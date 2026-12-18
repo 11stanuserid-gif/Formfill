@@ -142,13 +142,18 @@ async function fetchCodeOnce(email) {
 // Code aane tak wait karo (poll). progress(text) optional.
 async function waitForCode(email, { timeoutMs = 120000, progress = null } = {}) {
   const deadline = Date.now() + timeoutMs;
-  let first = true;
+  const startedAt = Date.now();
+  let first = true; let lastTell = 0;
   while (Date.now() < deadline) {
-    if (!first) await new Promise((r) => setTimeout(r, 5000));
+    // Tez polling: OTP 1s me aata hai to 5s wait bekaar hai.
+    // Pehle 15s har 400ms, phir har 1s.
+    if (!first) await new Promise((r) => setTimeout(r,
+      Date.now() - startedAt < 15000 ? 400 : 1000));
     first = false;
     const code = await fetchCodeOnce(email);
     if (code) return code;
-    if (progress) {
+    if (progress && Date.now() - lastTell >= 5000) {
+      lastTell = Date.now();
       try { await progress('📧 Email par code ka wait kar raha hoon...'); } catch (_) {}
     }
   }

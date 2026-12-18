@@ -253,7 +253,15 @@ function inspectFrameInPage({ fieldBase, btnBase }) {
       canvas: document.querySelectorAll('canvas').length,
       textLen: bodyRaw.length,
     };
+    const formEl = document.querySelector('form');
+    const directForm = formEl ? {
+      action: formEl.action || location.href,
+      method: (formEl.method || 'get').toLowerCase(),
+      enctype: formEl.enctype || '',
+      hidden: [...formEl.querySelectorAll('input[type=hidden][name]')].map((e) => e.name),
+    } : null;
     return {
+      directForm,
       url: location.href,
       title: document.title,
       heading: (document.querySelector('h1,h2')?.innerText || '').trim().slice(0, 120),
@@ -268,7 +276,7 @@ async function inspectPage(page) {
   let fieldBase = 0, btnBase = 0, framesChecked = 0, framesSkipped = 0;
   const merged = {
     url: '', title: '', heading: '', bodyText: '',
-    fields: [], buttons: [], captcha: null, prefetchCaptcha: null,
+    fields: [], buttons: [], captcha: null, prefetchCaptcha: null, directForm: null,
     challenge: {
       verifyHuman: false, checkpoint: false, wasThisYou: false,
       videoVerification: false, accountsList: false, blocked: false,
@@ -300,6 +308,7 @@ async function inspectPage(page) {
     merged.bodyText = `${merged.bodyText} ${info.bodyText}`.trim().slice(0, 1600);
     merged.fields.push(...info.fields);
     merged.buttons.push(...info.buttons);
+    if (!merged.directForm && info.directForm) merged.directForm = info.directForm;
     if (!merged.captcha && info.captcha) merged.captcha = info.captcha;
     if (!merged.prefetchCaptcha && info.prefetchCaptcha) merged.prefetchCaptcha = info.prefetchCaptcha;
     if (!merged.demoOtp && info.demoOtp) merged.demoOtp = info.demoOtp;

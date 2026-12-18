@@ -270,6 +270,29 @@ async function getSharedBrowser() {
   try { return await connecting; } finally { connecting = null; }
 }
 
+// Browser pehle se garam: bot start par launch karke rakho taaki pehle
+// account par launch ka samay na lage. Har 5 minute halki jaanch.
+let prewarmTimer = null;
+async function prewarmBrowser() {
+  if (chromiumDisabled()) return false;
+  try {
+    const b = await getSharedBrowser();
+    const ctx = await b.newContext().catch(() => null);
+    if (ctx) { const pg = await ctx.newPage().catch(() => null);
+      if (pg) await pg.goto('about:blank').catch(() => {});
+      await ctx.close().catch(() => {}); }
+    if (!prewarmTimer) {
+      prewarmTimer = setInterval(() => {
+        if (!sharedBrowser || !sharedBrowser.isConnected()) {
+          getSharedBrowser().catch(() => {});
+        }
+      }, 5 * 60 * 1000);
+      if (prewarmTimer.unref) prewarmTimer.unref();
+    }
+    return true;
+  } catch (_) { return false; }
+}
+
 async function closeSharedBrowser() {
   const old = sharedBrowser;
   sharedBrowser = null; sharedKind = null; connectedConfig = '';
@@ -342,6 +365,7 @@ module.exports = {
   chromiumError,
   connectRemote,
   getSharedBrowser,
+  prewarmBrowser,
   closeSharedBrowser,
   testChromiumConnection,
   chromiumStatus,

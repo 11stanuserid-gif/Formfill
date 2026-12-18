@@ -32,6 +32,8 @@ try {
   console.log('[main] bootstrap warning:', (e && e.message) || e);
 }
 console.log(`[main] DB ready at ${db.DB_PATH} (${db.countNames()} names stored)`);
+// Speed: browser pehle se garam rakho, pehle account par launch wait na lage.
+try { require('./src/chromium').prewarmBrowser().catch(() => {}); } catch (_) {}
 
 // Privacy Encryption (2026-12-17): Auto Create site table taiyaar karo
 // aur purani plain site details ho to encrypted karke plain hata do —

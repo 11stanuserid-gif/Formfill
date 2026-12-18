@@ -542,4 +542,33 @@ function createProxySession(profile, kind) {
   return { sessionId, handle, stats, get failed() { return failed; } };
 }
 
-module.exports = { proxyConfig, createProxySession, parseMultipart, parseSetCookie, parseRawHttpResponse, isJunkRequest, isTruncated, cacheStats };
+// Browser ke bina seedha request proxy se (direct form submit fast path).
+// Wahi niyam: proxy-only, naya session = naya IP, US main + server
+// fallback, timeout 30. Jawab {status, body, headers} ya null.
+async function fetchViaProxy(kind, url, { method = 'GET', headers = {}, body = null, session = null, timeoutSec = 15 } = {}) {
+  const cfg = proxyConfig(kind);
+  if (!cfg.configured) return null;
+  const payload = {
+    url, method, headers: { 'accept-encoding': 'identity', ...headers },
+    session: session || newSessionId(), timeout: timeoutSec, compress: false,
+  };
+  if (cfg.kind === 'us') {
+    payload.country = 'US'; payload.rotate = !session;
+    payload.fallback_country = 'in'; payload.fallback_after = 2;
+  } else { payload.country = 'IN'; payload.state = 'Telangana'; }
+  if (body != null) payload.body = body;
+  try {
+    const res = await fetch(`${cfg.base}/v1/proxy`, {
+      method: 'POST',
+      headers: { 'X-API-Key': cfg.key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout((timeoutSec + 5) * 1000),
+    });
+    if (!res.ok) return null;
+    const o = await res.json().catch(() => null);
+    if (!o || typeof o.body !== 'string') return null;
+    return { status: Number(o.status) || 200, body: o.body, headers: o.headers || {}, session: payload.session };
+  } catch (_) { return null; }
+}
+
+module.exports = { proxyConfig, createProxySession, fetchViaProxy, parseMultipart, parseSetCookie, parseRawHttpResponse, isJunkRequest, isTruncated, cacheStats };

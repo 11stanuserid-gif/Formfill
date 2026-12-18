@@ -42,7 +42,7 @@ const SETTLE_MS = Number(process.env.CREATE_SETTLE_MS) || 30000;
 const RETRY_DELAY_MS = Number(process.env.CREATE_RETRY_DELAY_MS) || 600;
 // Page aadha load ho / form der se aaye to admin ko "dobara" likhne ki
 // majboori na ho: bot khud 2 baar ruk kar phir check karta hai.
-const RECHECK_MS = Number(process.env.CREATE_RECHECK_MS) || 4000;
+const RECHECK_MS = Number(process.env.CREATE_RECHECK_MS) || 1200;
 // Click/recheck ke baad form/button ka intezaar (production 15s).
 const WAIT_MS = Math.min(15000, Math.max(SETTLE_MS, 2000));
 // Redirect/loading settle (2026-12-17): page par "Redirecting" dikh
@@ -204,7 +204,7 @@ async function waitSettled(page, capMs = 6000, attemptDeadline) {
   const deadline = Math.min(Date.now() + capMs, attemptDeadline || Infinity);
   let info = await safeInspect(page).catch(() => null);
   while (!usableInfo(info) && Date.now() < deadline) {
-    await page.waitForTimeout(250).catch(() => {});
+    await page.waitForTimeout(100).catch(() => {});
     info = await safeInspect(page).catch(() => info);
   }
   return info;
@@ -750,13 +750,14 @@ async function handleGrid(page, info, ask, progress) {
         await tile.evaluate((node) => node.click()).catch(() => {});
       });
     }
-    await page.waitForTimeout(120);
+    await page.waitForTimeout(40);
   }
   return 'done';
 }
 
 // Asli captcha sirf Arkose API se. Return 'none'|'solved'|'failed'|'limit'
 async function solveCaptchaStep(page, info, progress, state) {
+  const capT0 = Date.now();
   const cap = info.captcha;
   if (!cap || !cap.sitekey || /test|local|demo/i.test(cap.sitekey)) return 'none';
   const pf = state && state.prefetch;
@@ -770,6 +771,7 @@ async function solveCaptchaStep(page, info, progress, state) {
     if (token) {
       await injectToken(page, cap.kind, token);
       await progress('✅ Captcha Arkose API se solve ho gaya.');
+      console.log(`[timing] captcha=${Date.now() - capT0}ms prefetch=1`);
       return 'solved';
     }
   }
@@ -783,9 +785,11 @@ async function solveCaptchaStep(page, info, progress, state) {
       if (state) state.count++;
       await injectToken(page, cap.kind, token);
       await progress('✅ Captcha Arkose API se solve ho gaya.');
+      console.log(`[timing] captcha=${Date.now() - capT0}ms prefetch=0`);
       return 'solved';
     }
   }
+  console.log(`[timing] captcha=${Date.now() - capT0}ms failed=1`);
   return 'failed';
 }
 
@@ -1037,7 +1041,9 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       }
       if (identity.email && identity.emailFromApi && emailApi.configured()) {
         await progress('📧 Email par aaya code padh raha hoon...');
+        const otpT0 = Date.now();
         const code = await emailApi.waitForCode(identity.email, { progress });
+        console.log(`[timing] otp=${Date.now() - otpT0}ms`);
         if (code) {
           await progress('✅ Code mil gaya, bhar raha hoon...');
           return { value: code, source: 'email_code' };
@@ -1132,6 +1138,19 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       : manual
         ? `✍️ Manual Account — ${site.name} ka page khol raha hoon. Jo detail page mangega, ek-ek karke tumse poochhunga...`
         : `🌐 ${site.name} par account bana raha hoon...`);
+    // Timing hisaab (speed target): page/form/captcha/OTP alag-alag.
+    const timing = { page: 0, form: 0, captcha: 0, otp: 0, totalStart: Date.now() };
+    const captchaState = { count: 0, prefetch: null, timing };
+    // Replay me recorded sitekey se captcha token page khulne ke saath
+    // parallel taiyaar rakho — form bharte-bharte token ready milega.
+    const recCap = recorded.find((st) => st.captchaSitekey);
+    if (!setup && recCap && !/test|local|demo/i.test(recCap.captchaSitekey)) {
+      const pf = startCaptchaPrefetch(recCap.captchaKind || 'recaptcha',
+        recCap.captchaSitekey, site.url);
+      pf.kind = recCap.captchaKind || 'recaptcha'; pf.sitekey = recCap.captchaSitekey;
+      captchaState.prefetch = pf; captchaState.count++;
+    }
+    const navT0 = Date.now();
     const nav = await navigate(null, null, site.url, {
       freshContext: true, progress,
       savedRoute: site.route || (site.flow && site.flow.route) || null,
@@ -1140,6 +1159,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       onDiag: (d) => { lastDiag = d; },
     });
     context = nav.context; page = nav.page; usedRoute = nav.route;
+    timing.page = Date.now() - navT0;
 
     let gridAsks = 0;
     let generalAsks = 0;
@@ -1149,7 +1169,6 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
     // aaya hi nahi) par loop todo — warna user lock phasa rehta hai.
     // Setup me admin khud button chunta hai, isliye wahan cap nahi.
     let emptyStreak = 0;
-    const captchaState = { count: 0, prefetch: null };
     let cooldownWaited = false;
 
     for (let step = 1; step <= 25; step++) {
@@ -1194,8 +1213,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
 
       // Captcha token prefetch (background, Arkose API)
       if (!captchaState.prefetch && info.prefetchCaptcha && info.prefetchCaptcha.sitekey &&
-          !/test|local|demo/i.test(info.prefetchCaptcha.sitekey) &&
-          fields.some((f) => ['otp', 'username', 'password'].includes(f.kind))) {
+          !/test|local|demo/i.test(info.prefetchCaptcha.sitekey)) {
         const cap = info.prefetchCaptcha;
         captchaState.count++;
         const pf = startCaptchaPrefetch(cap.kind, cap.sitekey, cap.solveUrl || info.url);
@@ -1210,7 +1228,10 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         logDiag(usedRoute, attemptCount, 0, info, page, null);
       }
 
-      const record = { fields: [], button: null, captcha: info.captcha ? info.captcha.kind : null, grid: false };
+      const record = { fields: [], button: null, captcha: info.captcha ? info.captcha.kind : null, grid: false,
+        ...(setup && info.directForm ? { directForm: info.directForm } : {}),
+        ...(setup && info.captcha && info.captcha.sitekey
+          ? { captchaKind: info.captcha.kind, captchaSitekey: info.captcha.sitekey } : {}) };
       const finishStep = () => { if (setup) steps.push(record); recIdx++; };
 
       // Security block / cooldown
@@ -1324,7 +1345,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
           continue;
         }
         if (btn && info.captcha) {
-          const pacedMs = 2300 - (Date.now() - stepStartedAt);
+          const pacedMs = 400 - (Date.now() - stepStartedAt);
           if (pacedMs > 0) await page.waitForTimeout(pacedMs);
         }
         // Recorded flow wala button replay me hamesha dabega, naam
@@ -1429,6 +1450,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       }
 
       // Fields bharo
+      const formT0 = Date.now();
       for (const field of fields) {
         if (field.checked) continue;
         if (field.inCaptchaWidget === 'recaptcha' ||
@@ -1449,7 +1471,8 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         // value kabhi log nahi (OTP/password safety)
       }
 
-      await page.waitForTimeout(info.challenge && info.challenge.verifyHuman ? 600 : 250);
+      console.log(`[timing] form=${Date.now() - formT0}ms fields=${fields.length}`);
+      await page.waitForTimeout(info.challenge && info.challenge.verifyHuman ? 200 : 50);
       if (info.challenge && info.challenge.verifyHuman) {
         await page.waitForFunction(() => {
           const vis = (e) => e && (e.offsetParent !== null || e.getClientRects().length);
@@ -1576,7 +1599,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
         const shot = await shotOf(page);
         return finish({ ok: false, screenshot: shot, steps, account, summary: privacy.issueMessage('submit button nahi mila') });
       }
-      const pacedMs = 2100 - (Date.now() - stepStartedAt); // too-fast flag se bacho
+      const pacedMs = 400 - (Date.now() - stepStartedAt); // speed: lamba pace wait nahi
       if (pacedMs > 0) await page.waitForTimeout(pacedMs);
       record.button = btn.text;
       finishStep();
@@ -1617,6 +1640,73 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
   }
 }
 
+
+// Direct form submit fast path (speed target): setup me form ka
+// action/method record hua ho, ek hi step ho, captcha/OTP/grid/file na
+// ho to browser khole bina proxy se seedha submit. Fail ho to browser
+// wala purana rasta chalega. 5-7s sirf yahi mumkin hai jab proxy line
+// fast ho aur captcha/OTP na ho.
+async function tryDirectReplay(opts) {
+  const flow = opts.site && opts.site.flow;
+  if (!flow || !Array.isArray(flow.steps) || flow.steps.length !== 1) return null;
+  const step = flow.steps[0];
+  const df = step.directForm;
+  if (!df || !df.action || step.captcha || step.grid) return null;
+  const fields = step.fields || [];
+  if (!fields.length || fields.some((f) => !f.name ||
+      ['otp', 'file', 'grid', 'challenge_math', 'checkbox'].includes(f.kind) ||
+      (f.source && !/^auto_|^fixed/.test(f.source) && f.fixedValue === undefined))) return null;
+  const name = randomName(); const dob = randomDob();
+  const identity = { name, dob, username: randomUsername(name), password: randomPassword(), email: null };
+  const values = {};
+  for (const f of fields) {
+    if (f.fixedValue !== undefined) { values[f.name] = f.fixedValue; continue; }
+    if (f.kind === 'name') values[f.name] = name.full;
+    else if (f.kind === 'name_first') values[f.name] = name.first;
+    else if (f.kind === 'name_last') values[f.name] = name.last;
+    else if (f.kind === 'username') values[f.name] = identity.username;
+    else if (f.kind === 'password') values[f.name] = identity.password;
+    else if (f.kind === 'dob') values[f.name] = formatDobForField(dob, f);
+    else if (f.kind === 'dob_day') values[f.name] = String(dob.day);
+    else if (f.kind === 'dob_month') values[f.name] = String(dob.month);
+    else if (f.kind === 'dob_year') values[f.name] = String(dob.year);
+    else if (f.kind === 'email') {
+      if (!emailApi.configured()) return null;
+      const r = await emailApi.getNewEmail().catch(() => null);
+      if (!r || !r.ok) return null;
+      identity.email = r.email; values[f.name] = r.email;
+    } else return null;
+  }
+  const kind = createProxy.proxyConfig('us').configured ? 'us' : 'in';
+  const t0 = Date.now();
+  // Fresh hidden/CSRF ke liye pehle page, phir wahi session se submit.
+  const pageRes = await createProxy.fetchViaProxy(kind, opts.site.url, { timeoutSec: 10 });
+  if (!pageRes) return null;
+  const hidden = {};
+  for (const m of pageRes.body.matchAll(/<input[^>]*type=["']hidden["'][^>]*>/gi)) {
+    const nm = /name=["']([^"']+)["']/i.exec(m[0]);
+    const vl = /value=["']([^"']*)["']/i.exec(m[0]);
+    if (nm) hidden[nm[1]] = vl ? vl[1] : '';
+  }
+  const body = new URLSearchParams({ ...hidden, ...values }).toString();
+  const action = new URL(df.action, opts.site.url).toString();
+  const res = (df.method || 'post') === 'get'
+    ? await createProxy.fetchViaProxy(kind, action + (action.includes('?') ? '&' : '?') + body,
+        { session: pageRes.session, timeoutSec: 10 })
+    : await createProxy.fetchViaProxy(kind, action, {
+        method: 'POST', session: pageRes.session, timeoutSec: 10,
+        headers: { 'content-type': 'application/x-www-form-urlencoded', referer: opts.site.url },
+        body });
+  if (!res) return null;
+  const okText = /account created|successfully|thank you|congratulations|welcome/i.test(res.body);
+  const errText = /already|invalid|error|required|captcha|otp|verify/i.test(res.body.slice(0, 4000));
+  console.log(`[create] direct submit ${Date.now() - t0}ms status=${res.status} ok=${okText && !errText}`);
+  if (!okText || errText) return null;
+  return { ok: true, steps: flow.steps, direct: true, ms: Date.now() - t0,
+    account: { name: name.full, username: identity.username, email: identity.email, password: identity.password },
+    summary: '✅ Account ban gaya!' };
+}
+
 /**
  * runCreate({ site, mode, ask, askButton, progress })
  * site: { id, name, url, flow }  mode: 'setup' | 'replay' | 'manual'
@@ -1627,6 +1717,10 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
  * Return { ok, summary, screenshot, steps, account }
  */
 async function runCreate(opts) {
+  if (opts.mode === 'replay' || !opts.mode) {
+    const direct = await tryDirectReplay(opts).catch(() => null);
+    if (direct) return direct;
+  }
   const first = await runAttempt(opts);
   if (first.ok || !first.retryable || opts.mode === 'setup' || opts.mode === 'manual') return first;
   // Replay me transport fail (kuch manga hi nahi) to ek baar fresh
