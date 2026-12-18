@@ -34,6 +34,7 @@ const createSites = require('../src/create-sites');
 const privacy = require('../src/privacy');
 const emailApi = require('../src/email-api');
 const { runCreate } = require('../src/create-engine');
+const { makeLiveProgress } = require('../src/live-progress');
 const { normalizeUrl, looksLikeUrl } = require('../src/create-url');
 
 const ASK_TIMEOUT_MS = 5 * 60 * 1000;
@@ -166,33 +167,9 @@ function setupCreate(bot, deps) {
     w.resolve(idx >= 0 ? w.buttons[idx] || null : idx === -2 ? { recheck: true } : null);
   });
 
-  function makeProgress(ctx, keyboard) {
-    let msgId = null;
-    let last = '';
-    let chain = Promise.resolve();
-    const extra = keyboard ? { reply_markup: keyboard.reply_markup } : undefined;
-    return (text) => {
-      const t = String(text || '').trim();
-      if (!t || t === last) return Promise.resolve();
-      last = t;
-      chain = chain.then(async () => {
-        try {
-          if (!msgId) {
-            const m = await ctx.reply(t, extra);
-            msgId = m.message_id;
-          } else {
-            await ctx.telegram.editMessageText(ctx.chat.id, msgId, undefined, t, extra);
-          }
-        } catch (_) {
-          try {
-            const m = await ctx.reply(t, extra);
-            msgId = m.message_id;
-          } catch (_) {}
-        }
-      });
-      return chain;
-    };
-  }
+  // Live dikhao (2026-12-18): ek hi message me har kadam samay ke
+  // saath judta rahega — value/site kabhi nahi (src/live-progress.js).
+  const makeProgress = (ctx, keyboard) => makeLiveProgress(ctx, keyboard);
 
   // runCreate ko overall timeout ke saath chalao. Timeout par: engine ko
   // rukne ko kaho (shouldStop), pending sawal band karo, progress/ask
@@ -261,6 +238,8 @@ function setupCreate(bot, deps) {
     const stopKb = manual
       ? Markup.inlineKeyboard([[cbtn('🛑 Manual Roko', 'cr:manualstop')]])
       : undefined;
+    const liveProgress = makeProgress(ctx, stopKb);
+    const runStartedAt = Date.now();
     try {
       const result = await runCreateTimed(ctx, {
         // Engine progress me yahi naam dikhayega — admin ke liye
@@ -268,9 +247,12 @@ function setupCreate(bot, deps) {
         site: { ...site, name: dn(site, audience) }, mode,
         ask: makeAsk(ctx),
         askButton: makeAskButton(ctx),
-        progress: makeProgress(ctx, stopKb),
+        progress: liveProgress,
         shouldStop: manualJob ? () => manualJob.stop : undefined,
       }, mode === 'setup' || manual ? SETUP_TIMEOUT_MS : RUN_TIMEOUT_MS);
+      await liveProgress(result.ok
+        ? `🎉 Ho gaya — kul ${Math.round((Date.now() - runStartedAt) / 1000)} second lage.`
+        : `🛑 Ruk gaya — kul ${Math.round((Date.now() - runStartedAt) / 1000)} second lage. Neeche issue code hai.`).catch(() => {});
       const acc = result.account || {};
       if (mode === 'setup') {
         if (result.ok && result.steps && result.steps.length) {
