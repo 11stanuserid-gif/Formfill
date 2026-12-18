@@ -37,12 +37,34 @@ const { runCreate } = require('../src/create-engine');
 const { makeLiveProgress } = require('../src/live-progress');
 const { normalizeUrl, looksLikeUrl } = require('../src/create-url');
 
-const ASK_TIMEOUT_MS = 5 * 60 * 1000;
+// Jawab ka intezaar (2026-12-18 STOP-499): pehle sirf 5 minute tha,
+// koi yaad-dilao nahi, aur timeout par ye bhi nahi pata chalta tha
+// kis sawaal ka jawab baki tha. Ab har sawaal ko kam se kam 10 minute,
+// aadhe samay par ek reminder, aur band ho to saaf wajah (sirf field
+// ka prakar — value/site kabhi nahi).
+const ASK_TIMEOUT_MS = Math.max(10 * 60 * 1000,
+  Number(process.env.CREATE_ASK_TIMEOUT_MS) || 0);
+const ASK_REMINDER_MS = Math.floor(ASK_TIMEOUT_MS / 2);
+const ASK_MINUTES = Math.round(ASK_TIMEOUT_MS / 60000);
+function askKindLabel(kind) {
+  return { email: '📧 Email', email_or_mobile: '📧 Email/number',
+    mobile: '📱 Number', otp: '🔐 OTP', password: '🔑 Password',
+    username: '👤 Username', name: '✍️ Naam', dob: '🎂 Janm tareekh',
+    file: '📎 File', grid: '🖼 Tasveer wala jawab',
+    button: '🔘 Button chunna' }[kind] || '✅ Jawab';
+}
+function clearWaiterTimers(w) {
+  if (!w) return;
+  clearWaiterTimers(w);
+  if (w.reminderTimer) clearTimeout(w.reminderTimer);
+}
 // Stuck-run fix (2026-12-17): har run ka overall timeout — run atke to
 // lock hamesha khule, user ko RUN-408 mile, restart ki naubat na aaye.
-// Setup/manual me admin/user jawab deta hai isliye zyada samay.
+// Setup/manual me admin/user jawab deta hai isliye zyada samay — har
+// sawaal 10 minute ka hai, isliye overall cap bhi usi hisaab se bada.
 const RUN_TIMEOUT_MS = Number(process.env.CREATE_RUN_TIMEOUT_MS) || 15 * 60 * 1000;
-const SETUP_TIMEOUT_MS = Number(process.env.CREATE_SETUP_TIMEOUT_MS) || 20 * 60 * 1000;
+const SETUP_TIMEOUT_MS = Math.max(45 * 60 * 1000,
+  Number(process.env.CREATE_SETUP_TIMEOUT_MS) || 0);
 const BULK_TIMEOUT_MS = Number(process.env.CREATE_BULK_TIMEOUT_MS) || 60 * 60 * 1000;
 const MAX_CREATE_RUNS = 3;
 let runningCreates = 0;
@@ -115,15 +137,28 @@ function setupCreate(bot, deps) {
       // Waiter prompt bhejne se PEHLE lagao: prompt jaate-jaate user
       // jawab (khaas kar number) bhej de to wo Form Fill flow me na
       // gire, yahi flow use le.
+      const kind = (field && field.kind) || 'text';
+      const label = askKindLabel(kind);
+      prompt = `${prompt}\n⏳ Jawab ke liye ${ASK_MINUTES} minute hain — ${label} bhejna hai.`;
       const answer = new Promise((resolve) => {
         const old = waiters.get(ctx.from.id);
-        if (old) { clearTimeout(old.timer); old.resolve(null); }
+        if (old) { clearWaiterTimers(old); old.resolve(null); }
+        const reminderTimer = setTimeout(() => {
+          if (!waiters.has(ctx.from.id)) return;
+          ctx.reply(`⏳ Yaad dilao: ${label} ka jawab abhi baki hai — ` +
+            `${Math.round((ASK_TIMEOUT_MS - ASK_REMINDER_MS) / 60000)} minute aur hain, ` +
+            `jawab bhej do to run wahi se aage badhega.`).catch(() => {});
+        }, ASK_REMINDER_MS);
         const timer = setTimeout(() => {
           waiters.delete(ctx.from.id);
-          ctx.reply('⏰ Jawab nahi aaya, run band kar diya. Dobara try karo.').catch(() => {});
+          clearTimeout(reminderTimer);
+          ctx.reply(`⏰ ${ASK_MINUTES} minute me ${label} ka jawab nahi aaya, ` +
+            `isliye run band kar diya. Dobara try karo — is baar ${label} ` +
+            `sawaal aate hi bhej dena.`).catch(() => {});
           resolve(null);
         }, ASK_TIMEOUT_MS);
-        waiters.set(ctx.from.id, { resolve, timer, kind: (field && field.kind) || 'text', deleteAnswer: true });
+        waiters.set(ctx.from.id, { resolve, timer, reminderTimer, kind,
+          askedAt: Date.now(), deleteAnswer: true });
       });
       // Privacy ON par admin ko screenshot bilkul nahi — site dikh
       // sakti hai. Account banane wale user ko grid screenshot jayega.
@@ -138,7 +173,7 @@ function setupCreate(bot, deps) {
           await new Promise((r) => setTimeout(r, 2000));
           await ctx.reply(prompt).catch(() => {
             const w = waiters.get(ctx.from.id);
-            if (w) { clearTimeout(w.timer); waiters.delete(ctx.from.id); w.resolve(null); }
+            if (w) { clearWaiterTimers(w); waiters.delete(ctx.from.id); w.resolve(null); }
           });
         });
       }
@@ -170,11 +205,22 @@ function setupCreate(bot, deps) {
         `(Agli baar se bot khud wahi dabayega)`,
         Markup.inlineKeyboard(rows));
       return new Promise((resolve) => {
+        const reminderTimer = setTimeout(() => {
+          if (!buttonWaiters.has(sessionId)) return;
+          ctx.reply(`⏳ Yaad dilao: 🔘 Button chunna abhi baki hai — ` +
+            `${Math.round((ASK_TIMEOUT_MS - ASK_REMINDER_MS) / 60000)} minute aur hain, ` +
+            `upar wale button me se ek chun do to setup aage badhega.`).catch(() => {});
+        }, ASK_REMINDER_MS);
         const timer = setTimeout(() => {
           buttonWaiters.delete(sessionId);
+          clearTimeout(reminderTimer);
+          ctx.reply(`⏰ ${ASK_MINUTES} minute me 🔘 Button nahi chuna gaya, ` +
+            `isliye setup band kar diya. Dobara try karo — button wala ` +
+            `sawaal aate hi ek button chun dena.`).catch(() => {});
           resolve(null);
         }, ASK_TIMEOUT_MS);
-        buttonWaiters.set(sessionId, { userId: ctx.from.id, buttons, resolve, timer });
+        buttonWaiters.set(sessionId, { userId: ctx.from.id, buttons, resolve,
+          timer, reminderTimer, askedAt: Date.now() });
       });
     };
   }
@@ -186,7 +232,7 @@ function setupCreate(bot, deps) {
     await ctx.answerCbQuery().catch(() => {});
     if (!w || w.userId !== ctx.from.id) return;
     buttonWaiters.delete(sessionId);
-    clearTimeout(w.timer);
+    clearWaiterTimers(w);
     w.resolve(idx >= 0 ? w.buttons[idx] || null : idx === -2 ? { recheck: true } : null);
   });
 
@@ -217,9 +263,9 @@ function setupCreate(bot, deps) {
       timer = setTimeout(() => {
         state.timedOut = true;
         const w = waiters.get(userId);
-        if (w) { clearTimeout(w.timer); waiters.delete(userId); w.resolve(null); }
+        if (w) { clearWaiterTimers(w); waiters.delete(userId); w.resolve(null); }
         for (const [sid, bw] of buttonWaiters) {
-          if (bw.userId === userId) { clearTimeout(bw.timer); buttonWaiters.delete(sid); bw.resolve(null); }
+          if (bw.userId === userId) { clearWaiterTimers(bw); buttonWaiters.delete(sid); bw.resolve(null); }
         }
         console.log('[create] run timeout — RUN-408, lock khol raha hoon');
         resolve({ ok: false, timeout: true, account: {}, steps: [],
@@ -491,7 +537,7 @@ function setupCreate(bot, deps) {
       const w = waiters.get(ctx.from.id);
       if (w) {
         waiters.delete(ctx.from.id);
-        clearTimeout(w.timer);
+        clearWaiterTimers(w);
         w.resolve(null);
       }
       await ctx.reply('🛑 Manual run rok diya — point nahi kata.');
@@ -1682,20 +1728,18 @@ function setupCreate(bot, deps) {
     if (w) {
       if (/^(🚀|💰|🎁|🤝|🏆|⚙️|🆕)/.test(text) || text === '/cancel') {
         waiters.delete(ctx.from.id);
-        clearTimeout(w.timer);
+        clearWaiterTimers(w);
         w.resolve(null);
         if (text === '/cancel') { await ctx.reply('❌ Run band kar diya.', mainMenuKeyboard()); return; }
         return next();
       }
       waiters.delete(ctx.from.id);
-      clearTimeout(w.timer);
+      clearWaiterTimers(w);
       // Details wala message chat me plain na rahe — padhte hi hata do.
       if (w.deleteAnswer) await ctx.deleteMessage().catch(() => {});
       // Turant jawab (2026-12-18: email bheja, koi response nahi aaya
       // laga bot mar gaya). Value kabhi nahi, sirf prakar.
-      const kindLabel = { email: '📧 Email', email_or_mobile: '📧 Email/number',
-        mobile: '📱 Number', otp: '🔐 OTP', password: '🔑 Password',
-        username: '👤 Username', name: '✍️ Naam' }[w.kind] || '✅ Jawab';
+      const kindLabel = askKindLabel(w.kind);
       await ctx.reply(`${kindLabel} mil gaya — agla kadam kar raha hoon, live message dekho...`).catch(() => {});
       w.resolve(text);
       return;
@@ -1730,7 +1774,7 @@ function setupCreate(bot, deps) {
       const file = path.join(os.tmpdir(), `create-upload-${Date.now()}${ext}`);
       fs.writeFileSync(file, buf);
       waiters.delete(ctx.from.id);
-      clearTimeout(w.timer);
+      clearWaiterTimers(w);
       if (w.deleteAnswer) await ctx.deleteMessage().catch(() => {});
       w.resolve(file);
       await ctx.reply('✅ File mil gayi, upload kar raha hoon...');
