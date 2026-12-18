@@ -1,1 +1,1 @@
-{"us-desktop":{"ok":5,"fail":0,"totalMs":25095,"streakFail":0,"benchUntil":0,"lastAt":1797585678225}}
+{"us-desktop":{"ok":5,"fail":2,"totalMs":25095,"streakFail":2,"benchUntil":1797586267950,"lastAt":1797586087950},"proxy-desktop":{"ok":1,"fail":1,"totalMs":27978,"streakFail":0,"benchUntil":0,"lastAt":1797586158627},"us-mobile":{"ok":0,"fail":1,"totalMs":0,"streakFail":1,"benchUntil":0,"lastAt":1797586056065},"proxy-mobile":{"ok":0,"fail":1,"totalMs":0,"streakFail":1,"benchUntil":0,"lastAt":1797586110778}}

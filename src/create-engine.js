@@ -22,7 +22,7 @@
 // nahi dabata).
 const chromiumMod = require('./chromium');
 const routeStats = require('./route-stats');
-const { inspectPage, classifyField, promptFor, pickButton } = require('./create-detect');
+const { inspectPage, classifyField, fieldKindUnclear, promptFor, pickButton } = require('./create-detect');
 const { solveCaptcha, injectToken, startCaptchaPrefetch, isTokenFresh } = require('./create-captcha');
 const { randomName, randomDob, formatDobForField, randomUsername, randomPassword } = require('./create-autofill');
 const emailApi = require('./email-api');
@@ -931,6 +931,19 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
 
     if (isHumanCheckbox(field)) return { value: 'YES', source: 'verify_tick' };
 
+    // Setup me prakar saaf na ho to admin se chunwao (2026-12-18):
+    // galat andaze se bot email/number wale field par username
+    // mang raha tha. Chuna hua prakar recorded flow me save hoga.
+    if (setup && fieldKindUnclear(field)) {
+      const choice = await askWrap(
+        '🛠 Setup: Ek field ka prakar saaf nahi hai. Ye kya hai? Number bhejo:\n' +
+        '1. Email\n2. Mobile number\n3. Username\n4. Naam\n5. Password\n6. OTP\n7. Aise hi text',
+        field, {});
+      const kinds = { 1: 'email', 2: 'mobile', 3: 'username', 4: 'name', 5: 'password', 6: 'otp', 7: 'text' };
+      const picked = kinds[parseInt(choice, 10)];
+      if (picked) field.kind = picked;
+    }
+
     if (field.kind === 'challenge_math') {
       const solved = solveMath(field.label) || solveMath(info.bodyText);
       if (solved !== null) {
@@ -1026,15 +1039,20 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       return { value: identity.password, source: 'auto_password' };
     }
 
-    if (field.kind === 'email') {
+    if (field.kind === 'email' || field.kind === 'email_or_mobile') {
       if (manual) {
         // Manual me email user apna dega — Email API se kabhi nahi.
         // Wahi email dobara mange (confirm/error retry) to phir poochho,
-        // user chahe to wahi bhej dega.
+        // user chahe to wahi bhej dega. Email-ya-number wale field par
+        // number bhi chalega.
+        const either = field.kind === 'email_or_mobile';
         const v = await manualAsk(field, promptFor(field),
-          (val) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)
-            ? null : 'Ye sahi email nahi lag raha — jaise naam@gmail.com bhejo.'));
-        if (v) { identity.email = v; account.email = v; }
+          (val) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val) ||
+            (either && /^(91)?\d{10}$/.test(val.replace(/\D/g, '')))
+            ? null : either
+              ? 'Sahi email ya 10-digit mobile number bhejo.'
+              : 'Ye sahi email nahi lag raha — jaise naam@gmail.com bhejo.'));
+        if (v && v.includes('@')) { identity.email = v; account.email = v; }
         return { value: v, source: 'manual' };
       }
       if (identity.email) {
@@ -1056,7 +1074,7 @@ async function runAttempt({ site, mode, ask, askButton, progress, shouldStop }) 
       const v = setup
         ? await askWrap('🛠 Setup: 📧 Email bhejo (agli baar bot Email API se khud lega — admin panel me Email API base URL + key dalna):', field, {})
         : await askWrap(promptFor(field), field, {});
-      if (v) { identity.email = String(v).trim(); account.email = identity.email; }
+      if (v && String(v).includes('@')) { identity.email = String(v).trim(); account.email = identity.email; }
       return { value: v, source: 'auto_email' };
     }
 
@@ -1810,6 +1828,15 @@ async function httpSetup(opts, discovery) {
   // Ek field ki value + source — browser setup ke wahi sawaal/niyam.
   async function resolveHttpValue(field, info) {
     if (isHumanCheckbox(field)) return { value: field.value || 'on', source: 'verify_tick' };
+    if (fieldKindUnclear(field)) {
+      const choice = await ask(
+        '🛠 Setup: Ek field ka prakar saaf nahi hai. Ye kya hai? Number bhejo:\n' +
+        '1. Email\n2. Mobile number\n3. Username\n4. Naam\n5. Password\n6. OTP\n7. Aise hi text',
+        field, {});
+      const kinds = { 1: 'email', 2: 'mobile', 3: 'username', 4: 'name', 5: 'password', 6: 'otp', 7: 'text' };
+      const picked = kinds[parseInt(choice, 10)];
+      if (picked) field.kind = picked;
+    }
     if (field.kind === 'challenge_math') {
       const solved = solveMath(field.label) || solveMath(info.bodyText);
       if (solved !== null) return { value: solved, source: 'math_auto' };
@@ -1847,7 +1874,7 @@ async function httpSetup(opts, discovery) {
       account.password = val;
       return { value: val, source: 'auto_password' };
     }
-    if (field.kind === 'email') {
+    if (field.kind === 'email' || field.kind === 'email_or_mobile') {
       if (identity.email) { account.email = identity.email; return { value: identity.email, source: 'auto_email' }; }
       if (emailApi.configured()) {
         await progress('📧 Email API se email le raha hoon...');
@@ -1862,7 +1889,7 @@ async function httpSetup(opts, discovery) {
       const v = await ask(
         '🛠 Setup: 📧 Email bhejo (agli baar bot Email API se khud lega — admin panel me Email API base URL + key dalna):',
         field, {});
-      if (v) { identity.email = String(v).trim(); account.email = identity.email; }
+      if (v && String(v).includes('@')) { identity.email = String(v).trim(); account.email = identity.email; }
       return { value: v, source: 'auto_email' };
     }
     if (field.kind === 'otp') {
@@ -2146,7 +2173,7 @@ async function tryDirectReplay(opts) {
     else if (f.kind === 'dob_month') values[f.name] = String(dob.month);
     else if (f.kind === 'dob_year') values[f.name] = String(dob.year);
     else if (f.kind === 'checkbox') values[f.name] = 'on';
-    else if (f.kind === 'email') needsEmail = true;
+    else if (f.kind === 'email' || f.kind === 'email_or_mobile') needsEmail = true;
     else return null;
   }
   if (needsEmail && !emailApi.configured()) return null;
@@ -2174,7 +2201,7 @@ async function tryDirectReplay(opts) {
     if (needsEmail) {
       if (!emailRes || !emailRes.ok) return null;
       identity.email = emailRes.email;
-      for (const f of fields) if (f.kind === 'email' && f.fixedValue === undefined) values[f.name] = identity.email;
+      for (const f of fields) if ((f.kind === 'email' || f.kind === 'email_or_mobile') && f.fixedValue === undefined) values[f.name] = identity.email;
     }
     if (step.captchaSitekey && !token) return null;
     const submitValues = { ...values };

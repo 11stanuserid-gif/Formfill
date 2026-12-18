@@ -331,11 +331,16 @@ async function inspectPage(page) {
 }
 
 function classifyField(f) {
-  const hay = `${f.type} ${f.name} ${f.id} ${f.placeholder} ${f.label} ${f.autocomplete}`.toLowerCase();
-  if (f.type === 'file') return 'file';
-  if (f.type === 'checkbox' || f.type === 'radio') return 'checkbox';
+  const type = String(f.type || '').toLowerCase();
+  const visible = `${f.label || ''} ${f.placeholder || ''}`.toLowerCase();
+  // name/id camelCase tod kar: userEmail -> user email, mobileNo -> mobile no
+  const ident = `${f.name || ''} ${f.id || ''}`
+    .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').toLowerCase();
+  const auto = String(f.autocomplete || '').toLowerCase();
+  const hay = `${type} ${ident} ${visible} ${auto}`;
+  if (type === 'file') return 'file';
+  if (type === 'checkbox' || type === 'radio') return 'checkbox';
   if (f.tag === 'select') {
-    // DOB split into day/month/year dropdowns
     if (/(dob|birth|janm).*(day|date)|(day|date).*(dob|birth)/.test(hay)) return 'dob_day';
     if (/(dob|birth|janm).*month|month.*(dob|birth)/.test(hay)) return 'dob_month';
     if (/(dob|birth|janm).*year|year.*(dob|birth)/.test(hay)) return 'dob_year';
@@ -345,24 +350,67 @@ function classifyField(f) {
     return 'select';
   }
   if (/challenge_answer|checkpoint_challenge|security challenge|security question|what is/.test(hay)) return 'challenge_math';
-  if (f.type === 'password' || /pass(word)?|pwd/.test(hay)) return 'password';
-  if (/otp|one.?time|verification code|verify code/.test(hay) ||
-      (f.autocomplete === 'one-time-code')) return 'otp';
-  if (f.type === 'date' || /dob|date of birth|birth|janm/.test(hay)) return 'dob';
-  if (/username|user name/.test(hay) || /^username/.test(f.autocomplete || '')) return 'username';
-  if (f.type === 'email' || /e-?mail/.test(hay) || f.autocomplete === 'email') return 'email';
-  if (f.type === 'tel' || /mobile|phone|whatsapp|contact number/.test(hay) ||
-      f.autocomplete === 'tel' || (f.inputmode === 'numeric' && f.maxlength === '10')) return 'mobile';
-  if (/first[ _-]?name|given[ _-]?name/.test(hay) || f.autocomplete === 'given-name') return 'name_first';
-  if (/last[ _-]?name|sur[ _-]?name|family[ _-]?name/.test(hay) || f.autocomplete === 'family-name') return 'name_last';
-  if (/full[ _-]?name|your name|poora naam| naam/.test(hay) || f.autocomplete === 'name' ||
+  // Type sabse pakka saboot hai — label/name jo bhi ho.
+  if (type === 'password') return 'password';
+  if (type === 'email') return 'email';
+  if (type === 'tel') return 'mobile';
+  if (type === 'date') return 'dob';
+  if (auto === 'one-time-code' || /\botp\b|one.?time|verification code|verify code/.test(hay)) return 'otp';
+  if (/pass(word)?|pwd/.test(hay)) return 'password';
+  if (/\bdob\b|date of birth|birth|janm/.test(hay)) return 'dob';
+
+  // Field pehchan (2026-12-18 fix): signup par email + number ho aur
+  // bot username mang raha tha. Kaaran: name="username" wala field
+  // label/placeholder me "Email" ya "Mobile Number" kehta tha, purana
+  // kram username pehle pakad leta tha. Ab dikhne wala label/
+  // placeholder pehle, phir name/id, phir autocomplete. Username
+  // tabhi jab sach me username likha ho aur email/number ka koi
+  // sanket na ho.
+  const emailRe = /e-?mail/;
+  const mobileRe = /mobile|phone|whatsapp|msisdn|contact (number|no)|\bnumber\b|\bnum\b/;
+  const userRe = /user ?name|user ?id|login ?id/;
+  const visEmail = emailRe.test(visible);
+  const visMobile = mobileRe.test(visible);
+  if (visEmail && visMobile) return 'email_or_mobile'; // "Email or mobile number"
+  if (visEmail) return 'email';
+  if (visMobile) return 'mobile';
+  if (userRe.test(visible)) return 'username';
+  // Dikhne wala kuch saaf nahi — ab name/id dekho.
+  const idEmail = emailRe.test(ident);
+  const idMobile = /mobile|phone|whatsapp|msisdn|contact/.test(ident) ||
+    /^\s*(number|num|mob|tel)\s*$/.test(ident.trim());
+  if (idEmail && idMobile) return 'email_or_mobile';
+  if (idEmail) return 'email';
+  if (idMobile) return 'mobile';
+  if (userRe.test(ident)) return 'username';
+  if (auto === 'email') return 'email';
+  if (auto === 'tel' || auto.startsWith('tel-')) return 'mobile';
+  if (/^username/.test(auto)) return 'username';
+  if (f.inputmode === 'tel') return 'mobile';
+  if (f.inputmode === 'numeric' && String(f.maxlength) === '10') return 'mobile';
+  if (type === 'number' && String(f.maxlength) === '10') return 'mobile';
+  if (/first[ _-]?name|given[ _-]?name/.test(hay) || auto === 'given-name') return 'name_first';
+  if (/last[ _-]?name|sur[ _-]?name|family[ _-]?name/.test(hay) || auto === 'family-name') return 'name_last';
+  if (/full[ _-]?name|your name|poora naam| naam/.test(hay) || auto === 'name' ||
       /^(name|naam|fullname)$/.test((f.name || f.id || '').toLowerCase())) return 'name';
   if (/pin ?code|postal|zip/.test(hay)) return 'pincode';
   return 'text';
 }
 
+// Setup me field ka prakar bilkul saaf na ho (label/placeholder nahi,
+// name bhi aam sa) to andaza lagane ke bajaye admin se prakar
+// chunwao — galat pehchan se poora flow galat ho jata hai.
+function fieldKindUnclear(f) {
+  if (!f || f.kind !== 'text') return false;
+  const visible = `${f.label || ''} ${f.placeholder || ''}`.trim();
+  if (visible.length >= 3) return false;
+  const ident = String(f.name || f.id || '').toLowerCase();
+  return !ident || /^(field|input|text|detail|value|data)\d*$/.test(ident);
+}
+
 const PROMPTS = {
   mobile: '📱 Apna 10-digit mobile number bhejo:',
+  email_or_mobile: '📧📱 Apna email ya 10-digit mobile number bhejo:',
   email: '📧 Apna email bhejo:',
   username: '👤 Apna username bhejo:',
   otp: '🔐 OTP bhejo jo abhi aaya hai:',
@@ -414,4 +462,4 @@ function pickButton(buttons) {
          (pool.length === 1 ? pool[0] : null);
 }
 
-module.exports = { inspectPage, classifyField, promptFor, pickButton };
+module.exports = { inspectPage, classifyField, fieldKindUnclear, promptFor, pickButton };

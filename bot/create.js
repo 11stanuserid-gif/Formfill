@@ -80,6 +80,19 @@ const stockInput = new Map();
 const stockFillJobs = new Map();
 const MAX_STOCK = 50;
 
+// Setup/account/manual/bulk/stock ka koi bhi flow chal raha hai kya?
+// bot/index.js isse Form Fill number-flow ko rokta hai: chal rahe
+// flow ke dauran number aaye to wo Form Fill kabhi active na kare
+// (2026-12-18: setup me number dene par Form Fill chalu ho gaya tha,
+// kyunki do sawalon ke beech waiter nahi tha aur text aage gir gaya).
+function isCreateFlowActive(userId) {
+  if (waiters.has(userId) || adminInput.has(userId) || bulkInput.has(userId) ||
+      manualInput.has(userId) || stockInput.has(userId) ||
+      bulkJobs.has(userId) || manualJobs.has(userId) || stockFillJobs.has(userId)) return true;
+  for (const bw of buttonWaiters.values()) if (bw.userId === userId) return true;
+  return createLockActive(userId);
+}
+
 function cbtn(text, data) {
   const t = String(text);
   let style = 'primary';
@@ -99,6 +112,19 @@ function setupCreate(bot, deps) {
 
   function makeAsk(ctx) {
     return async (prompt, field, opts = {}) => {
+      // Waiter prompt bhejne se PEHLE lagao: prompt jaate-jaate user
+      // jawab (khaas kar number) bhej de to wo Form Fill flow me na
+      // gire, yahi flow use le.
+      const answer = new Promise((resolve) => {
+        const old = waiters.get(ctx.from.id);
+        if (old) { clearTimeout(old.timer); old.resolve(null); }
+        const timer = setTimeout(() => {
+          waiters.delete(ctx.from.id);
+          ctx.reply('⏰ Jawab nahi aaya, run band kar diya. Dobara try karo.').catch(() => {});
+          resolve(null);
+        }, ASK_TIMEOUT_MS);
+        waiters.set(ctx.from.id, { resolve, timer, kind: (field && field.kind) || 'text', deleteAnswer: true });
+      });
       // Privacy ON par admin ko screenshot bilkul nahi — site dikh
       // sakti hai. Account banane wale user ko grid screenshot jayega.
       if (opts.image && privacy.privacyOn() && isAdminUser(ctx.from.id)) {
@@ -110,16 +136,7 @@ function setupCreate(bot, deps) {
       } else {
         await ctx.reply(prompt);
       }
-      return new Promise((resolve) => {
-        const old = waiters.get(ctx.from.id);
-        if (old) { clearTimeout(old.timer); old.resolve(null); }
-        const timer = setTimeout(() => {
-          waiters.delete(ctx.from.id);
-          ctx.reply('⏰ Jawab nahi aaya, run band kar diya. Dobara try karo.').catch(() => {});
-          resolve(null);
-        }, ASK_TIMEOUT_MS);
-        waiters.set(ctx.from.id, { resolve, timer, kind: (field && field.kind) || 'text', deleteAnswer: true });
-      });
+      return answer;
     };
   }
 
@@ -1671,6 +1688,15 @@ function setupCreate(bot, deps) {
       w.resolve(text);
       return;
     }
+    // Flow chal raha hai lekin abhi sawal nahi poochha gaya (page khul
+    // raha hai / form bhar raha hai): aaya hua text — khaas kar
+    // 10-digit number — Form Fill flow ko kabhi na jaye. Menu/command
+    // aage ja sakta hai.
+    if (isCreateFlowActive(ctx.from.id) &&
+        !/^(🚀|💰|🎁|🤝|🏆|⚙️|🆕)/.test(text) && !text.startsWith('/')) {
+      await ctx.reply('⏳ Chal raha kaam pura hone do — bot agla sawal poochhe tab jawab bhejna. Ye message Form Fill me nahi gaya.');
+      return;
+    }
     return next();
   });
 
@@ -1707,4 +1733,4 @@ function setupCreate(bot, deps) {
   return { handleAutoCreate };
 }
 
-module.exports = { setupCreate };
+module.exports = { setupCreate, isCreateFlowActive };

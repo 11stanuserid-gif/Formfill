@@ -13,7 +13,7 @@
 const { Telegraf, Markup } = require('telegraf');
 const { HttpsProxyAgent } = require('https-proxy-agent');
 const { setupAdmin } = require('./admin');
-const { setupCreate } = require('./create');
+const { setupCreate, isCreateFlowActive } = require('./create');
 const createSites = require('../src/create-sites');
 const db = require('../src/db');
 const config = require('../src/config');
@@ -1324,6 +1324,13 @@ function createBot(token) {
       if (bulk.invalid.length) lines.push(`⚠️ ${bulk.invalid.length} line(s) had a bad format and were skipped.`);
       lines.push('', '🔒 They will ONLY be used for YOUR requests. They will never be used for any other user. Your jobs rotate across your proxies.');
       await ctx.reply(lines.join('\n'), mainMenuKeyboard());
+      return;
+    }
+    // Auto Create ka flow (setup/account/manual/bulk/stock) chal raha
+    // ho to number/OTP Form Fill ko kabhi na jaye (2026-12-18 fix):
+    // chal raha flow hi jawab lega, yahan sirf rukne ko bolo.
+    if (isCreateFlowActive(ctx.from.id) && /^[+\d][\d\s-]{3,}$/.test(text)) {
+      await ctx.reply('⏳ Auto Create ka kaam chal raha hai — bot ke sawal ka jawab wahi bhejo, Form Fill chalu nahi hoga.');
       return;
     }
     const waiter = otpWaiters.get(ctx.from.id);
