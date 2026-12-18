@@ -55,7 +55,11 @@ function askKindLabel(kind) {
 }
 function clearWaiterTimers(w) {
   if (!w) return;
-  clearWaiterTimers(w);
+  // JAD (2026-12-18): yahan galti se clearWaiterTimers(w) khud ko hi
+  // bulata tha — jawab (email) aate hi handler RangeError se gir jata
+  // tha, ack/resolve kabhi hota hi nahi tha, engine STOP-499 tak
+  // intezaar karta tha. Isliye lagta tha email bot tak pahuncha hi nahi.
+  if (w.timer) clearTimeout(w.timer);
   if (w.reminderTimer) clearTimeout(w.reminderTimer);
 }
 // Stuck-run fix (2026-12-17): har run ka overall timeout — run atke to
@@ -1735,13 +1739,17 @@ function setupCreate(bot, deps) {
       }
       waiters.delete(ctx.from.id);
       clearWaiterTimers(w);
+      // Jawab PEHLE engine ko do (2026-12-18): ack/delete me kuch
+      // atke ya gire to bhi run aage badhega, jawab khoyega nahi.
+      // Masked log: sirf prakar + intezaar samay, value/ID kabhi nahi.
+      console.log(`[create] jawab mila kind=${w.kind} wait=${Math.round((Date.now() - (w.askedAt || Date.now())) / 1000)}s`);
+      w.resolve(text);
       // Details wala message chat me plain na rahe — padhte hi hata do.
       if (w.deleteAnswer) await ctx.deleteMessage().catch(() => {});
       // Turant jawab (2026-12-18: email bheja, koi response nahi aaya
       // laga bot mar gaya). Value kabhi nahi, sirf prakar.
       const kindLabel = askKindLabel(w.kind);
       await ctx.reply(`${kindLabel} mil gaya — agla kadam kar raha hoon, live message dekho...`).catch(() => {});
-      w.resolve(text);
       return;
     }
     // Flow chal raha hai lekin abhi sawal nahi poochha gaya (page khul
@@ -1786,7 +1794,7 @@ function setupCreate(bot, deps) {
   bot.on('photo', handleFile);
   bot.on('video', handleFile);
 
-  return { handleAutoCreate };
+  return { handleAutoCreate, makeAsk, makeAskButton };
 }
 
-module.exports = { setupCreate, isCreateFlowActive };
+module.exports = { setupCreate, isCreateFlowActive, clearWaiterTimers };
